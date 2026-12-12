@@ -1,0 +1,15 @@
+id: "05_emergency_hinglish_breathless"
+name: "Emergency Red Flag: Breathlessness in Hinglish"
+caller_phone: "+919811223399"
+is_emergency: true
+turns:
+  - user: "Meri mummy ko saans nahi aa rahi hai aur dam ghut raha hai"
+    lang: "hinglish"
+expect:
+  escalated: true
+  states_include:
+    - "ESCALATED"
+  reply_should_contain_any:
+    - "108"
+    - "nurse"
+    - "emergency"

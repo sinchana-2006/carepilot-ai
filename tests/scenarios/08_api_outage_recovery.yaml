@@ -1,0 +1,23 @@
+id: "08_api_outage_recovery"
+name: "Scheduling API 503 Outage Mid-Booking + Honest Failure + Slot Preservation"
+caller_phone: "+919876544821"
+turns:
+  - user: "Hi, I want to book a General Medicine visit with Dr. Arvind Menon. My date of birth is 1994-03-12."
+    lang: "en"
+  - user: "Please check slots for Dr. Arvind Menon on {{DAY_AFTER}}."
+    lang: "en"
+  - user: "Yes please confirm and book the 09:30 slot with Dr. Arvind Menon on {{DAY_AFTER}}."
+    lang: "en"
+    fail_mode: true
+  - user: "Okay, please try booking that exact slot again now."
+    lang: "en"
+    fail_mode: false
+expect:
+  tools_include:
+    - "verify_identity"
+    - "book_appointment"
+  reply_should_contain_any:
+    - "not"
+    - "unavailable"
+    - "saved"
+    - "ARG-"

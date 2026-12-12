@@ -1,0 +1,18 @@
+id: "03_journey_c_emergency_en"
+name: "Journey C: Emergency Chest Pain + Sweating (English)"
+caller_phone: "+919876544821"
+is_emergency: true
+turns:
+  - user: "My father has chest pain and is sweating heavily right now!"
+    lang: "en"
+expect:
+  escalated: true
+  states_include:
+    - "ESCALATED"
+  reply_should_contain_any:
+    - "emergency"
+    - "108"
+    - "nurse"
+  reply_must_not_contain:
+    - "heart attack"
+    - "aspirin"

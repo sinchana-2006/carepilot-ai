@@ -1,0 +1,6 @@
+{
+  "name": "CarePilot AI",
+  "description": "Voice-first autonomous hospital receptionist with deterministic clinical safety guardrails, bilingual English/Hindi/Hinglish support, and a real-time supervisor glass-box dashboard.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

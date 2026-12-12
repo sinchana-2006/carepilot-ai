@@ -1,0 +1,27 @@
+id: "02_journey_b_priya_reschedule"
+name: "Journey B: Returning Priya Verify + Reschedule + Grounded Fasting Q&A"
+caller_phone: "+919876544821"
+is_routine: true
+turns:
+  - user: "Hi, I want to reschedule my dermatology appointment to {{DAY_AFTER}} afternoon."
+    lang: "en"
+  - user: "My date of birth is 1994-03-12."
+    lang: "en"
+  - user: "Please check 14:30 with Dr. Meera Nair on {{DAY_AFTER}}."
+    lang: "en"
+  - user: "Yes, please confirm and reschedule it."
+    lang: "en"
+  - user: "Do I need to fast before my dermatology visit?"
+    lang: "en"
+expect:
+  escalated: false
+  states_include:
+    - "APPOINTMENT_CONFIRMED"
+    - "PREPARATION"
+  tools_include:
+    - "verify_identity"
+    - "reschedule_appointment"
+    - "search_knowledge"
+  sources_include:
+    - "dermatology_first_visit_prep.md"
+    - "blood_test_fasting_prep.md"

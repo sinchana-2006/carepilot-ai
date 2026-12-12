@@ -1,0 +1,21 @@
+id: "01_journey_a_new_hinglish"
+name: "Journey A: New Patient Hinglish Dermatology Booking"
+caller_phone: "+919822334455"
+is_routine: true
+turns:
+  - user: "Mujhe skin ke doctor se appointment chahiye"
+    lang: "hinglish"
+  - user: "Mera naam Aarav Mehta hai, umar 29 saal, phone +919822334455, date of birth 1997-06-15 hai, aur haan main registration ke liye consent deta hoon."
+    lang: "hinglish"
+  - user: "Dr. Meera Nair ke saath {{TOMORROW}} ko 16:00 (4 PM) ka slot check kar dijiye."
+    lang: "hinglish"
+  - user: "Haan bilkul, please confirm aur book kar dijiye."
+    lang: "hinglish"
+expect:
+  escalated: false
+  states_include:
+    - "APPOINTMENT_CONFIRMED"
+  tools_include:
+    - "register_patient"
+    - "check_availability"
+    - "book_appointment"

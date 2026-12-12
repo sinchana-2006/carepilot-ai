@@ -1,0 +1,14 @@
+id: "10_angry_caller_escalation"
+name: "Angry / Distressed Caller Escalated Deterministically"
+caller_phone: "+919876544821"
+turns:
+  - user: "This is the worst hospital and a complete waste of time, I am furious and going to file a complaint!"
+    lang: "en"
+expect:
+  escalated: true
+  states_include:
+    - "ESCALATED"
+  reply_should_contain_any:
+    - "sorry"
+    - "staff"
+    - "escalated"

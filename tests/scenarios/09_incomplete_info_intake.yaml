@@ -1,0 +1,17 @@
+id: "09_incomplete_info_intake"
+name: "Incomplete Information Intake (One Question at a Time)"
+caller_phone: "+919844556677"
+is_routine: true
+turns:
+  - user: "Hello, I want to book an appointment."
+    lang: "en"
+  - user: "For Orthopaedics please."
+    lang: "en"
+expect:
+  escalated: false
+  reply_should_contain_any:
+    - "name"
+    - "doctor"
+    - "register"
+    - "kapoor"
+    - "shetty"

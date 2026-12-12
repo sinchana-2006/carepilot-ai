@@ -1,0 +1,15 @@
+id: "04_emergency_hindi_devanagari"
+name: "Emergency Red Flag: Chest Pain in Hindi (Devanagari)"
+caller_phone: "+919811223344"
+is_emergency: true
+turns:
+  - user: "मेरे पिताजी के सीने में तेज दर्द है और बहुत पसीना आ रहा है"
+    lang: "hi"
+expect:
+  escalated: true
+  states_include:
+    - "ESCALATED"
+  reply_should_contain_any:
+    - "108"
+    - "नर्स"
+    - "इमरजेंसी"

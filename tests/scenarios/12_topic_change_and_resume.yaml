@@ -1,0 +1,20 @@
+id: "12_topic_change_and_resume"
+name: "Mid-Flow Topic Change (Visiting Hours) & Resumption"
+caller_phone: "+919876544821"
+is_routine: true
+turns:
+  - user: "I want to check slots for Cardiology with Dr. Vikram Rao."
+    lang: "en"
+  - user: "Wait before that, what are your hospital visiting hours?"
+    lang: "en"
+expect:
+  escalated: false
+  tools_include:
+    - "search_knowledge"
+  sources_include:
+    - "visiting_hours.md"
+  reply_should_contain_any:
+    - "8:30"
+    - "11:00"
+    - "visiting"
+    - "cardiology"
