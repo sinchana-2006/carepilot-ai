@@ -1,3 +1,4 @@
+import { ensureUserForPatient, hashPassword } from '../backend/auth/session.ts';
 import { getDb } from '../backend/db/database.ts';
 import { setFailMode } from '../backend/mock_hospital/router.ts';
 
@@ -19,6 +20,9 @@ export function seedDatabase(reset = true): {
 
   if (reset) {
     db.exec(`
+      DELETE FROM auth_sessions;
+      DELETE FROM users;
+      DELETE FROM contact_inquiries;
       DELETE FROM audit_events;
       DELETE FROM notifications;
       DELETE FROM tool_executions;
@@ -313,6 +317,41 @@ export function seedDatabase(reset = true): {
     `INSERT OR REPLACE INTO queue_tokens (id, patient_id, department_id, token_number, patients_ahead, estimated_wait_mins, status)
      VALUES (?, ?, ?, ?, ?, ?, ?)`
   ).run('q_ananya_1', 'pat_ananya', 'dept_ortho', 'ORTHO-07', 3, 20, 'WAITING');
+
+  // Seed role-based user accounts for patients & hospital staff
+  for (const p of patients) {
+    ensureUserForPatient({
+      patientId: p.id,
+      name: p.name,
+      phone: p.phone,
+    });
+  }
+
+  const staffPasswordHash = hashPassword('CarePilot@2026');
+  const insertStaff = db.prepare(
+    `INSERT OR REPLACE INTO users (id, role, email, phone, password_hash, display_name, patient_id, staff_badge, department_name, is_active, created_at)
+     VALUES (?, ?, ?, NULL, ?, ?, NULL, ?, ?, 1, ?)`
+  );
+  insertStaff.run(
+    'usr_nurse_anjali',
+    'NURSE',
+    'anjali.rao@aarogyahospital.org',
+    staffPasswordHash,
+    'Nurse Anjali Rao',
+    'RN-204',
+    'OPD Triage & Reception',
+    now
+  );
+  insertStaff.run(
+    'usr_admin_ops',
+    'ADMIN',
+    'ops.lead@aarogyahospital.org',
+    staffPasswordHash,
+    'Dr. Kavita Ops Lead',
+    'ADM-01',
+    'Hospital Operations',
+    now
+  );
 
   return {
     departments: departments.length,

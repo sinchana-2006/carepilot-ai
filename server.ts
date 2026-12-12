@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import 'dotenv/config';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -5,6 +6,20 @@ import path from 'node:path';
 import express from 'express';
 import { createServer as createViteServer } from 'vite';
 import { WebSocketServer, type WebSocket } from 'ws';
+import {
+  attachAuth,
+  type AuthenticatedRequest,
+  authenticatePatientManual,
+  authenticateStaff,
+  clearSessionCookie,
+  exchangeCallSessionForPatientAuth,
+  extractSessionToken,
+  getAuthSessionByToken,
+  registerPatientManual,
+  requireRole,
+  revokeAuthSession,
+  setSessionCookie,
+} from './backend/auth/session.ts';
 import { agent } from './backend/brain/agent.ts';
 import { createTtsRouter } from './backend/brain/tts.ts';
 import { CONFIG, getActiveLlmProvider } from './backend/config.ts';
@@ -20,7 +35,7 @@ import {
   isFailMode,
   setFailMode,
 } from './backend/mock_hospital/router.ts';
-import { getJourney, saveJourney } from './backend/state/machine.ts';
+import { bindJourneyToAuthenticatedPatient, getJourney, saveJourney } from './backend/state/machine.ts';
 import { seedDatabase } from './data/seed.ts';
 
 function ensureDatabaseSeeded(): void {
@@ -205,6 +220,7 @@ async function startServer() {
 
   const app = express();
   app.use(express.json({ limit: '1mb' }));
+  app.use(attachAuth);
 
   // Health & provider check
   app.get('/api/health', (_req, res) => {
@@ -218,6 +234,214 @@ async function startServer() {
       status: 'ok',
       fail_mode: isFailMode(),
       llm,
+    });
+  });
+
+  // =========================================================================
+  // PUBLIC ENTERPRISE WEBSITE ROUTES (Zero Patient PII)
+  // =========================================================================
+  app.get('/api/public/directory', (_req, res) => {
+    const db = getDb();
+    const departments = db
+      .prepare('SELECT id, name, floor, wing, description FROM departments ORDER BY name ASC')
+      .all();
+    const doctors = db
+      .prepare(
+        `SELECT d.id, d.name, d.qualification, d.languages, d.consultation_fee,
+                dept.id as department_id, dept.name as department_name, dept.floor, dept.wing
+         FROM doctors d
+         JOIN departments dept ON dept.id = d.department_id
+         ORDER BY dept.name ASC, d.name ASC`
+      )
+      .all();
+    res.json({
+      hospital_name: CONFIG.HOSPITAL_NAME,
+      emergency_number: CONFIG.EMERGENCY_NUMBER,
+      departments,
+      doctors,
+    });
+  });
+
+  app.post('/api/public/contact', (req, res) => {
+    const { name, phone = '', email = '', topic = 'General Inquiry', message } = req.body || {};
+    if (!name || !String(name).trim() || !message || !String(message).trim()) {
+      res.status(400).json({ error: 'Name and message are required.' });
+      return;
+    }
+    const db = getDb();
+    const id = `inq_${crypto.randomBytes(4).toString('hex')}`;
+    const now = new Date().toISOString();
+    db.prepare(
+      `INSERT INTO contact_inquiries (id, name, phone, email, topic, message, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, 'NEW', ?)`
+    ).run(
+      id,
+      String(name).trim(),
+      String(phone || '').trim() || null,
+      String(email || '').trim() || null,
+      String(topic || 'General Inquiry').trim(),
+      String(message).trim(),
+      now
+    );
+    emitEvent('system', 'patient', 'audit', {
+      action: 'contact_inquiry_submitted',
+      inquiry_id: id,
+      topic: String(topic),
+      message: `New contact inquiry from ${String(name).trim()} (${String(topic)}).`,
+    });
+    res.status(201).json({ ok: true, inquiry_id: id, created_at: now });
+  });
+
+  // =========================================================================
+  // ROLE-BASED AUTHENTICATION ROUTES
+  // =========================================================================
+  app.get('/api/auth/me', (req: AuthenticatedRequest, res) => {
+    if (!req.auth) {
+      res.json({ authenticated: false, user: null });
+      return;
+    }
+    res.json({ authenticated: true, user: req.auth });
+  });
+
+  app.post('/api/auth/patient/login', (req, res) => {
+    const { phone = '', dob = '' } = req.body || {};
+    const result = authenticatePatientManual(String(phone), String(dob));
+    if (!result.ok) {
+      res.status(401).json({ error: result.error });
+      return;
+    }
+    setSessionCookie(res, result.token);
+    res.json({ ok: true, user: result.user });
+  });
+
+  app.post('/api/auth/patient/register', (req, res) => {
+    const { name = '', age, phone = '', dob = '', language = 'en', consent = false } = req.body || {};
+    const result = registerPatientManual({
+      name: String(name),
+      age: Number(age),
+      phone: String(phone),
+      dob: String(dob),
+      language: String(language),
+      consent: Boolean(consent),
+    });
+    if (!result.ok) {
+      res.status(400).json({ error: result.error });
+      return;
+    }
+    setSessionCookie(res, result.token);
+    res.status(result.already_existed ? 200 : 201).json({
+      ok: true,
+      user: result.user,
+      already_existed: result.already_existed,
+    });
+  });
+
+  app.post('/api/auth/patient/exchange-call', (req, res) => {
+    const { session_id } = req.body || {};
+    if (!session_id) {
+      res.status(400).json({ error: 'session_id is required.' });
+      return;
+    }
+    const result = exchangeCallSessionForPatientAuth(String(session_id));
+    if (!result.ok) {
+      res.status(403).json({ error: result.error });
+      return;
+    }
+    setSessionCookie(res, result.token);
+    res.json({ ok: true, user: result.user });
+  });
+
+  app.post('/api/auth/staff/login', (req, res) => {
+    const { identifier = '', password = '' } = req.body || {};
+    const result = authenticateStaff(String(identifier), String(password));
+    if (!result.ok) {
+      res.status(401).json({ error: result.error });
+      return;
+    }
+    setSessionCookie(res, result.token);
+    res.json({ ok: true, user: result.user });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    const token = extractSessionToken({
+      cookie: req.headers.cookie,
+      authorization: req.headers.authorization,
+    });
+    revokeAuthSession(token);
+    clearSessionCookie(res);
+    res.json({ ok: true });
+  });
+
+  // =========================================================================
+  // PATIENT-SCOPED PORTAL ROUTES (PATIENT role only, strictly own records)
+  // =========================================================================
+  app.get('/api/patient/me/overview', requireRole('PATIENT'), (req: AuthenticatedRequest, res) => {
+    const patientId = req.auth?.patient_id;
+    if (!patientId) {
+      res.status(403).json({ error: 'Patient profile not linked to session.' });
+      return;
+    }
+    const db = getDb();
+    const patient = db
+      .prepare('SELECT id, name, age, phone, dob, language, created_at FROM patients WHERE id = ?')
+      .get(patientId) as Record<string, unknown> | undefined;
+    if (!patient) {
+      res.status(404).json({ error: 'Patient record not found.' });
+      return;
+    }
+    const appointments = db
+      .prepare(
+        `SELECT a.id, a.booking_reference, a.status, a.notes, a.created_at, a.updated_at,
+                d.name as doctor_name, d.qualification,
+                dept.name as department_name, dept.floor, dept.wing,
+                s.slot_date, s.start_time, s.end_time
+         FROM appointments a
+         JOIN doctors d ON d.id = a.doctor_id
+         JOIN departments dept ON dept.id = a.department_id
+         JOIN slots s ON s.id = a.slot_id
+         WHERE a.patient_id = ?
+         ORDER BY s.slot_date ASC, s.start_time ASC`
+      )
+      .all(patientId);
+    const reports = db
+      .prepare('SELECT id, report_name, status, ready_at, collection_desk FROM lab_reports WHERE patient_id = ?')
+      .all(patientId);
+    const billing = db
+      .prepare('SELECT id, invoice_no, description, amount_inr, status, updated_at FROM billing_records WHERE patient_id = ?')
+      .all(patientId);
+    const queue = db
+      .prepare(
+        `SELECT q.id, q.token_number, q.patients_ahead, q.estimated_wait_mins, q.status, dept.name as department_name
+         FROM queue_tokens q JOIN departments dept ON dept.id = q.department_id
+         WHERE q.patient_id = ?`
+      )
+      .all(patientId);
+    const notifications = db
+      .prepare(
+        'SELECT id, channel, template, body, created_at FROM notifications WHERE patient_id = ? ORDER BY created_at DESC LIMIT 20'
+      )
+      .all(patientId);
+    const pastCalls = db
+      .prepare(
+        'SELECT session_id, current_state, status, intent, language, started_at, updated_at FROM journeys WHERE patient_id = ? ORDER BY updated_at DESC LIMIT 10'
+      )
+      .all(patientId);
+
+    res.json({
+      patient: {
+        id: String(patient.id),
+        name: String(patient.name),
+        age: Number(patient.age),
+        phone_masked: maskPhone(String(patient.phone)),
+        language: String(patient.language || 'en'),
+        created_at: String(patient.created_at),
+      },
+      appointments,
+      reports,
+      billing,
+      queue,
+      notifications,
+      past_calls: pastCalls,
     });
   });
 
@@ -249,13 +473,13 @@ async function startServer() {
     res.json({ ok: true, seeded });
   });
 
-  // Supervisor Dashboard snapshot
-  app.get('/api/dashboard/state', (_req, res) => {
+  // Supervisor Dashboard snapshot (Staff only)
+  app.get('/api/dashboard/state', requireRole('NURSE', 'ADMIN'), (_req, res) => {
     res.json(getDashboardSnapshot());
   });
 
-  // Session detail
-  app.get('/api/sessions/:sessionId', (req, res) => {
+  // Session detail (Staff only)
+  app.get('/api/sessions/:sessionId', requireRole('NURSE', 'ADMIN'), (req, res) => {
     const detail = getSessionDetail(String(req.params.sessionId));
     if (!detail) {
       res.status(404).json({ error: 'Session not found' });
@@ -264,31 +488,51 @@ async function startServer() {
     res.json(detail);
   });
 
-  // REST session start & text-mode turn (same brain entry point)
-  app.post('/api/sessions/start', (req, res) => {
+  // REST session start & text-mode turn (same brain entry point, bound to current auth role if signed in)
+  app.post('/api/sessions/start', (req: AuthenticatedRequest, res) => {
     const { session_id, caller_phone, lang_hint = 'en' } = req.body || {};
     const sid = String(session_id || `sess_${Date.now()}`);
-    const out = agent.startSession(sid, caller_phone || null, lang_hint);
+    const authOptions =
+      req.auth?.role === 'PATIENT' && req.auth.patient_id
+        ? {
+            userId: req.auth.user_id,
+            patientId: req.auth.patient_id,
+            role: 'PATIENT' as const,
+            authMethod: req.auth.auth_method,
+          }
+        : undefined;
+    const out = agent.startSession(sid, caller_phone || null, lang_hint, authOptions);
     res.json({
       session_id: sid,
       greeting: out.greeting,
       language: out.language,
       state: out.journey.current_state,
       returning_patient: out.journey.context.returning_patient || null,
+      authenticated: Boolean(out.journey.context.auth_context?.authenticated),
     });
   });
 
-  app.post('/api/sessions/:sessionId/turn', async (req, res) => {
+  app.post('/api/sessions/:sessionId/turn', async (req: AuthenticatedRequest, res) => {
     const sid = String(req.params.sessionId);
     const { text, lang = 'en', caller_phone = null, stt_ms = 0 } = req.body || {};
     if (!text) {
       res.status(400).json({ error: 'text is required' });
       return;
     }
+    const authOptions =
+      req.auth?.role === 'PATIENT' && req.auth.patient_id
+        ? {
+            userId: req.auth.user_id,
+            patientId: req.auth.patient_id,
+            role: 'PATIENT' as const,
+            authMethod: req.auth.auth_method,
+          }
+        : undefined;
     let finalEvent = null;
     for await (const ev of agent.handleTurn(sid, String(text), String(lang), {
       callerPhone: caller_phone,
       sttMs: Number(stt_ms || 0),
+      authOptions,
     })) {
       if (ev.type === 'turn_complete' || ev.type === 'error') {
         finalEvent = ev;
@@ -297,11 +541,11 @@ async function startServer() {
     res.json(finalEvent || { type: 'error', error: 'No response generated' });
   });
 
-  // Escalation Take Over (Staff joins the call)
-  app.post('/api/escalations/:id/takeover', (req, res) => {
+  // Escalation Take Over (Staff only)
+  app.post('/api/escalations/:id/takeover', requireRole('NURSE', 'ADMIN'), (req: AuthenticatedRequest, res) => {
     const db = getDb();
     const escId = String(req.params.id);
-    const staffName = String(req.body?.staff_name || 'Nurse Anjali Rao').trim();
+    const staffName = String(req.body?.staff_name || req.auth?.display_name || 'Nurse Anjali Rao').trim();
     const esc = db.prepare('SELECT * FROM escalations WHERE id = ?').get(escId) as
       | Record<string, unknown>
       | undefined;
@@ -336,8 +580,8 @@ async function startServer() {
     res.json({ ok: true, escalation_id: escId, status: 'ACKNOWLEDGED', staff_name: staffName, session_id: sessionId });
   });
 
-  // Escalation Resolve
-  app.post('/api/escalations/:id/resolve', (req, res) => {
+  // Escalation Resolve (Staff only)
+  app.post('/api/escalations/:id/resolve', requireRole('NURSE', 'ADMIN'), (req, res) => {
     const db = getDb();
     const escId = String(req.params.id);
     const esc = db.prepare('SELECT * FROM escalations WHERE id = ?').get(escId) as
@@ -357,10 +601,10 @@ async function startServer() {
     res.json({ ok: true, escalation_id: escId, status: 'RESOLVED' });
   });
 
-  // Audited PII Reveal on Supervisor Dashboard
-  app.post('/api/audit/reveal-pii', (req, res) => {
+  // Audited PII Reveal on Supervisor Dashboard (Staff only)
+  app.post('/api/audit/reveal-pii', requireRole('NURSE', 'ADMIN'), (req: AuthenticatedRequest, res) => {
     const sessionId = String(req.body?.session_id || '');
-    const staffName = String(req.body?.staff_name || 'Supervisor');
+    const staffName = String(req.body?.staff_name || req.auth?.display_name || 'Supervisor');
     const journey = getJourney(sessionId);
     if (!journey) {
       res.status(404).json({ error: 'Session not found' });
@@ -389,8 +633,22 @@ async function startServer() {
     res.json({ markdown: '# AI Boundary\nDocumentation loading...' });
   });
 
-  // Read-only directory endpoint for Appointments, Patients, and Integrations views
-  app.get('/api/directory', (_req, res) => {
+  // Staff contact inquiries management
+  app.get('/api/staff/inquiries', requireRole('NURSE', 'ADMIN'), (_req, res) => {
+    const db = getDb();
+    const rows = db.prepare('SELECT * FROM contact_inquiries ORDER BY created_at DESC LIMIT 50').all();
+    res.json({ inquiries: rows });
+  });
+
+  app.post('/api/staff/inquiries/:id/resolve', requireRole('NURSE', 'ADMIN'), (req, res) => {
+    const db = getDb();
+    const id = String(req.params.id);
+    db.prepare("UPDATE contact_inquiries SET status = 'RESOLVED' WHERE id = ?").run(id);
+    res.json({ ok: true, id, status: 'RESOLVED' });
+  });
+
+  // Staff-only directory endpoint for Appointments, Patients, and Integrations views
+  app.get('/api/directory', requireRole('NURSE', 'ADMIN'), (_req, res) => {
     const db = getDb();
     const appointments = db
       .prepare(
@@ -475,7 +733,15 @@ async function startServer() {
 
   server.on('upgrade', (request, socket, head) => {
     const url = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
+    const token = extractSessionToken({ cookie: request.headers.cookie });
+    const authUser = getAuthSessionByToken(token);
+
     if (url.pathname === '/ws/dashboard') {
+      if (!authUser || (authUser.role !== 'NURSE' && authUser.role !== 'ADMIN')) {
+        socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+        socket.destroy();
+        return;
+      }
       wss.handleUpgrade(request, socket, head, (ws) => {
         handleDashboardWs(ws);
       });
@@ -485,7 +751,7 @@ async function startServer() {
     if (callMatch) {
       const sessionId = decodeURIComponent(callMatch[1]);
       wss.handleUpgrade(request, socket, head, (ws) => {
-        handleCallWs(ws, sessionId);
+        handleCallWs(ws, sessionId, authUser);
       });
       return;
     }
@@ -503,7 +769,13 @@ async function startServer() {
     ws.on('error', () => unsubscribe());
   }
 
-  function handleCallWs(ws: WebSocket, sessionId: string) {
+  function handleCallWs(
+    ws: WebSocket,
+    sessionId: string,
+    initialAuth: ReturnType<typeof getAuthSessionByToken>
+  ) {
+    let currentAuth = initialAuth;
+
     const unsubscribe = subscribeSession(sessionId, (event) => {
       if (ws.readyState !== ws.OPEN) return;
       if (event.type === 'notification') {
@@ -522,6 +794,16 @@ async function startServer() {
         ws.send(JSON.stringify({ type: 'state_change', state: event.payload.to, from: event.payload.from }));
       } else if (event.type === 'slots_updated') {
         ws.send(JSON.stringify({ type: 'slots_updated', slots: event.payload.slots }));
+        const updatedSlots = event.payload.slots as Record<string, unknown> | undefined;
+        if (updatedSlots?.verified === true && updatedSlots?.patient_id) {
+          ws.send(
+            JSON.stringify({
+              type: 'patient_verified',
+              patient_id: String(updatedSlots.patient_id),
+              name: updatedSlots.name ? String(updatedSlots.name) : null,
+            })
+          );
+        }
       }
     });
 
@@ -536,7 +818,16 @@ async function startServer() {
       if (msg.type === 'start_session') {
         const callerPhone = msg.caller_phone ? String(msg.caller_phone) : null;
         const lang = String(msg.lang || 'en');
-        const started = agent.startSession(sessionId, callerPhone, lang);
+        const authOptions =
+          currentAuth?.role === 'PATIENT' && currentAuth.patient_id
+            ? {
+                userId: currentAuth.user_id,
+                patientId: currentAuth.patient_id,
+                role: 'PATIENT' as const,
+                authMethod: currentAuth.auth_method,
+              }
+            : undefined;
+        const started = agent.startSession(sessionId, callerPhone, lang, authOptions);
         ws.send(
           JSON.stringify({
             type: 'session_started',
@@ -546,8 +837,38 @@ async function startServer() {
             state: started.journey.current_state,
             returning_patient: started.journey.context.returning_patient || null,
             slots: started.journey.context.slots,
+            authenticated: Boolean(started.journey.context.auth_context?.authenticated),
           })
         );
+        return;
+      }
+
+      if (msg.type === 'refresh_auth') {
+        const latestJourney = getJourney(sessionId);
+        if (latestJourney?.context.auth_context?.authenticated && latestJourney.patient_id) {
+          currentAuth = {
+            session_id: sessionId,
+            user_id: latestJourney.context.auth_context.user_id || '',
+            role: 'PATIENT',
+            patient_id: latestJourney.patient_id,
+            display_name: latestJourney.context.slots.name || 'Patient',
+            auth_method: (latestJourney.context.auth_context.auth_method as 'receptionist_assisted') || 'receptionist_assisted',
+          };
+        } else if (msg.patient_id && msg.user_id) {
+          const bound = bindJourneyToAuthenticatedPatient(sessionId, {
+            userId: String(msg.user_id),
+            patientId: String(msg.patient_id),
+            authMethod: 'manual_patient',
+          });
+          currentAuth = {
+            session_id: sessionId,
+            user_id: String(msg.user_id),
+            role: 'PATIENT',
+            patient_id: String(msg.patient_id),
+            display_name: bound.context.slots.name || 'Patient',
+            auth_method: 'manual_patient',
+          };
+        }
         return;
       }
 
@@ -577,11 +898,22 @@ async function startServer() {
         const controller = new AbortController();
         activeTurnAborts.set(sessionId, controller);
 
+        const authOptions =
+          currentAuth?.role === 'PATIENT' && currentAuth.patient_id
+            ? {
+                userId: currentAuth.user_id,
+                patientId: currentAuth.patient_id,
+                role: 'PATIENT' as const,
+                authMethod: currentAuth.auth_method,
+              }
+            : undefined;
+
         try {
           for await (const ev of agent.handleTurn(sessionId, text, lang, {
             callerPhone,
             sttMs,
             signal: controller.signal,
+            authOptions,
           })) {
             if (ws.readyState !== ws.OPEN || controller.signal.aborted) break;
             ws.send(JSON.stringify(ev));

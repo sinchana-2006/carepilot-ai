@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { ensureUserForPatient } from '../auth/session.ts';
 import { getDb } from '../db/database.ts';
 import { emitEvent, maskPhone } from '../events/schema.ts';
 import { searchKnowledge } from '../knowledge/retriever.ts';
@@ -209,6 +210,24 @@ export async function executeTool(
         if (!phone) return { ok: false, error: 'phone is required' };
         const digits = phone.replace(/\D/g, '');
         const last10 = digits.slice(-10);
+
+        if (journey?.context.auth_context?.authenticated && journey.context.auth_context.patient_id) {
+          const ownPat = db
+            .prepare('SELECT id, name, age, phone, language FROM patients WHERE id = ? LIMIT 1')
+            .get(journey.context.auth_context.patient_id) as Record<string, unknown> | undefined;
+          const ownDigits = String(ownPat?.phone || '').replace(/\D/g, '').slice(-10);
+          if (ownPat && last10 && ownDigits !== last10) {
+            emitEvent(ctx.sessionId, 'rules', 'safety_flag', {
+              type: 'cross_patient_lookup_blocked',
+              decided_by: 'rules',
+            });
+            return {
+              ok: false,
+              error: `PRIVACY_BLOCKED_CROSS_PATIENT: You are signed in as ${ownPat.name}. You can only look up your own appointments and records.`,
+            };
+          }
+        }
+
         const pat = db
           .prepare(`SELECT id, name, age, phone, language FROM patients WHERE replace(phone, '+', '') LIKE ? LIMIT 1`)
           .get(`%${last10}`) as Record<string, unknown> | undefined;
@@ -253,6 +272,16 @@ export async function executeTool(
         if (!patientId || !dobInput) {
           return { ok: false, error: 'patient_id and dob (YYYY-MM-DD) are required' };
         }
+        if (
+          journey?.context.auth_context?.authenticated &&
+          journey.context.auth_context.patient_id &&
+          journey.context.auth_context.patient_id !== patientId
+        ) {
+          return {
+            ok: false,
+            error: 'PRIVACY_BLOCKED_CROSS_PATIENT: Authenticated patient cannot verify as a different patient.',
+          };
+        }
         const pat = db.prepare('SELECT * FROM patients WHERE id = ?').get(patientId) as Record<string, unknown> | undefined;
         if (!pat) return { ok: false, error: 'Patient record not found' };
 
@@ -270,6 +299,12 @@ export async function executeTool(
           };
         }
 
+        const userId = ensureUserForPatient({
+          patientId: String(pat.id),
+          name: String(pat.name),
+          phone: String(pat.phone),
+        });
+
         updateSlots(
           ctx.sessionId,
           {
@@ -282,6 +317,25 @@ export async function executeTool(
           },
           'rules'
         );
+
+        const freshAfterVerify = getJourney(ctx.sessionId);
+        if (freshAfterVerify) {
+          freshAfterVerify.context.auth_context = {
+            authenticated: true,
+            role: 'PATIENT',
+            user_id: userId,
+            patient_id: String(pat.id),
+            auth_method: 'receptionist_assisted',
+          };
+          saveJourney(freshAfterVerify);
+          db.prepare('UPDATE conversations SET patient_id = ?, caller_phone = ?, auth_user_id = ? WHERE session_id = ?').run(
+            String(pat.id),
+            String(pat.phone),
+            userId,
+            ctx.sessionId
+          );
+        }
+
         emitEvent(ctx.sessionId, 'rules', 'audit', {
           action: 'identity_verified',
           patient_id: pat.id,
@@ -293,11 +347,18 @@ export async function executeTool(
             verified: true,
             patient_id: pat.id,
             name: pat.name,
+            authenticated: true,
           },
         };
       }
 
       case 'register_patient': {
+        if (journey?.context.auth_context?.authenticated && journey.context.auth_context.patient_id) {
+          return {
+            ok: false,
+            error: 'PRIVACY_BLOCKED_ALREADY_AUTHENTICATED: Please sign out before registering a new patient account.',
+          };
+        }
         const name = String(args.name || '').trim();
         const age = Number(args.age);
         const phoneRaw = String(args.phone || journey?.caller_phone || '').trim();
@@ -326,6 +387,12 @@ export async function executeTool(
           newlyCreated = true;
         }
 
+        const userId = ensureUserForPatient({
+          patientId: String(pat.id),
+          name: String(pat.name),
+          phone: String(pat.phone),
+        });
+
         updateSlots(
           ctx.sessionId,
           {
@@ -340,6 +407,25 @@ export async function executeTool(
           },
           'rules'
         );
+
+        const freshAfterReg = getJourney(ctx.sessionId);
+        if (freshAfterReg) {
+          freshAfterReg.context.auth_context = {
+            authenticated: true,
+            role: 'PATIENT',
+            user_id: userId,
+            patient_id: String(pat.id),
+            auth_method: 'receptionist_assisted',
+          };
+          saveJourney(freshAfterReg);
+          db.prepare('UPDATE conversations SET patient_id = ?, caller_phone = ?, auth_user_id = ? WHERE session_id = ?').run(
+            String(pat.id),
+            String(pat.phone),
+            userId,
+            ctx.sessionId
+          );
+        }
+
         transitionState(ctx.sessionId, JourneyState.DEPARTMENT_SELECTION, 'rules', 'Patient registered & verified');
 
         return {
@@ -349,6 +435,7 @@ export async function executeTool(
             name: pat.name,
             newly_created: newlyCreated,
             verified: true,
+            authenticated: true,
           },
         };
       }
@@ -507,7 +594,7 @@ export async function executeTool(
           );
         }
 
-        // DETERMINISTIC GATE 1: Identity must be verified
+        // DETERMINISTIC GATE 1: Identity must be verified & scoped to the authenticated patient
         if (!journey?.context.slots.verified) {
           emitEvent(ctx.sessionId, 'rules', 'safety_flag', {
             type: 'unverified_booking_blocked',
@@ -517,6 +604,12 @@ export async function executeTool(
             ok: false,
             error:
               'BOOKING_BLOCKED_UNVERIFIED: Patient identity is not verified yet. Complete registration or DOB verification first.',
+          };
+        }
+        if (journey.patient_id && patientId !== journey.patient_id) {
+          return {
+            ok: false,
+            error: 'PRIVACY_BLOCKED_CROSS_PATIENT: You can only book appointments for the verified patient.',
           };
         }
 
@@ -712,6 +805,12 @@ export async function executeTool(
           .prepare('SELECT * FROM appointments WHERE id = ? OR booking_reference = ?')
           .get(appointmentId, appointmentId) as Record<string, unknown> | undefined;
         if (!apt) return { ok: false, error: 'Appointment not found.' };
+        if (journey.patient_id && String(apt.patient_id) !== journey.patient_id) {
+          return {
+            ok: false,
+            error: 'PRIVACY_BLOCKED_CROSS_PATIENT: You can only reschedule appointments belonging to your verified account.',
+          };
+        }
         if (!newSlot) return { ok: false, error: 'Target slot not found.' };
         if (Number(newSlot.is_booked) === 1 && String(newSlot.id) !== String(apt.slot_id)) {
           return { ok: false, error: 'Target slot is already booked.' };
@@ -807,6 +906,18 @@ export async function executeTool(
           .prepare('SELECT * FROM appointments WHERE id = ? OR booking_reference = ?')
           .get(appointmentId, appointmentId) as Record<string, unknown> | undefined;
         if (!apt) return { ok: false, error: 'Appointment not found.' };
+        if (journey.patient_id && String(apt.patient_id) !== journey.patient_id) {
+          return {
+            ok: false,
+            error: 'PRIVACY_BLOCKED_CROSS_PATIENT: You can only cancel appointments belonging to your verified account.',
+          };
+        }
+        if (journey.patient_id && String(apt.patient_id) !== journey.patient_id) {
+          return {
+            ok: false,
+            error: 'PRIVACY_BLOCKED_CROSS_PATIENT: You can only reschedule appointments belonging to your verified account.',
+          };
+        }
         const now = new Date().toISOString();
         db.prepare('UPDATE slots SET is_booked = 0 WHERE id = ?').run(String(apt.slot_id));
         db.prepare("UPDATE appointments SET status = 'CANCELLED', updated_at = ? WHERE id = ?").run(now, String(apt.id));

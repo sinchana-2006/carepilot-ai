@@ -18,6 +18,7 @@ import {
 import {
   getJourney,
   getOrCreateJourney,
+  type JourneyAuthOptions,
   type JourneyRecord,
   JourneyState,
   saveJourney,
@@ -255,9 +256,10 @@ function buildSystemInstruction(journey: JourneyRecord, safetyAmbiguous: boolean
   const slots = journey.context.slots;
   const returning = journey.context.returning_patient;
 
+  const isAuthVerified = Boolean(slots.verified && (slots.patient_id || journey.patient_id));
   const memoryBlock = returning
-    ? `RETURNING CALLER RECOGNIZED BY CALLER ID:
-- Name: ${returning.name} (patient_id: ${returning.id}, verified: ${slots.verified ? 'YES' : 'NO - MUST verify DOB via verify_identity before rescheduling, cancelling, or sharing personal records!'})
+    ? `${journey.context.auth_context?.authenticated ? 'AUTHENTICATED PATIENT SESSION' : 'RETURNING CALLER RECOGNIZED BY CALLER ID'}:
+- Name: ${returning.name} (patient_id: ${returning.id}, verified: ${slots.verified ? 'YES — authenticated and authorized for their OWN records only' : 'NO - MUST verify DOB via verify_identity before rescheduling, cancelling, or sharing personal records!'})
 - Upcoming appointments: ${
         returning.upcoming_appointments.length > 0
           ? returning.upcoming_appointments
@@ -269,7 +271,12 @@ function buildSystemInstruction(journey: JourneyRecord, safetyAmbiguous: boolean
           : 'None'
       }
 ${returning.last_journey_summary ? `- Cross-call memory: ${returning.last_journey_summary}` : ''}`
-    : `CALLER STATUS: New/unrecognized caller (caller phone: ${journey.caller_phone || 'not provided'}).`;
+    : `CALLER STATUS: Unauthenticated visitor / new or not-yet-signed-in patient (caller phone: ${journey.caller_phone || 'not provided yet'}).
+- RECEPTIONIST-ASSISTED ENTRY IS ACTIVE: Help them sign in if they are a returning patient (ask for their registered mobile number, call lookup_patient, then ask for Date of Birth and call verify_identity) OR help them register as a new patient (collect name, age, phone, DOB, language, and explicit registration consent, then call register_patient), OR answer general hospital questions directly via search_knowledge/list_departments.`;
+
+  const roleBoundaryRule = isAuthVerified
+    ? `10. ROLE-BASED ACCESS BOUNDARY: This session is authenticated ONLY for ${slots.name || 'this patient'} (patient_id=${slots.patient_id || journey.patient_id}). You may check THEIR appointments, history, reports, billing, and queue, or book/reschedule for THEM. NEVER look up or share any other patient's records.`
+    : `10. ROLE-BASED ACCESS BOUNDARY: This visitor is NOT signed in yet. NEVER assume their name or identity. Never access personal appointments, reports, billing, or queue records until you have signed them in via lookup_patient + verify_identity or registered them via register_patient.`;
 
   const ambiguousBlock = safetyAmbiguous
     ? `\nSAFETY_AMBIGUOUS ACTIVE (Tier 2 Soft Signal):
@@ -299,6 +306,7 @@ STRICT OPERATING RULES:
 7. TOPIC CHANGES & RESUMPTION: If the caller asks a side question (e.g., "do I need to fast?" or "what are visiting hours?") mid-booking or mid-reschedule, answer it concisely using search_knowledge and gently resume the pending booking/reschedule step.
 8. HONEST FAILURE HANDLING: If a scheduling tool fails with SCHEDULING_OUTAGE_AFTER_RETRY, state clearly and honestly that the booking was NOT made, reassure them their collected details are saved and a staff follow-up task has been logged, and offer to connect a human staff member.
 9. HANDOFF HONESTY: If you call request_human, say staff has been alerted, NEVER claim staff has already joined.
+${roleBoundaryRule}
 
 CURRENT JOURNEY STATE: ${journey.current_state}
 COLLECTED SLOTS SO FAR: ${JSON.stringify(slots)}
@@ -398,14 +406,19 @@ function extractQuickSlotsFromUtterance(sessionId: string, userText: string, lan
 
 export class CarePilotAgent {
   /**
-   * Initialize a session with cross-call memory and produce a warm opening greeting.
+   * Initialize a session with role/auth context and produce a warm opening greeting.
    */
-  startSession(sessionId: string, callerPhone?: string | null, langHint = 'en'): {
+  startSession(
+    sessionId: string,
+    callerPhone?: string | null,
+    langHint = 'en',
+    authOptions?: JourneyAuthOptions
+  ): {
     journey: JourneyRecord;
     greeting: string;
     language: DetectedLanguage;
   } {
-    const journey = getOrCreateJourney(sessionId, callerPhone, langHint);
+    const journey = getOrCreateJourney(sessionId, callerPhone, langHint, authOptions);
     const lang: DetectedLanguage =
       langHint === 'hi' || langHint === 'hi-IN'
         ? 'hi'
@@ -414,6 +427,7 @@ export class CarePilotAgent {
           : 'en';
 
     const returning = journey.context.returning_patient;
+    const isAuthenticated = Boolean(journey.context.auth_context?.authenticated);
     let greeting: string;
 
     if (returning) {
@@ -427,13 +441,13 @@ export class CarePilotAgent {
           ? `Hello ${returning.name}, this is CarePilot AI, the AI receptionist at ${CONFIG.HOSPITAL_NAME}. I see your ${nextApt.department_name} appointment with ${nextApt.doctor_name} on ${nextApt.slot_date} at ${nextApt.start_time.slice(11, 16)}. How can I help you today?`
           : `Hello ${returning.name}, welcome back to ${CONFIG.HOSPITAL_NAME}. I am CarePilot AI, your AI receptionist. How can I help you today?`;
       }
-      if (returning.last_journey_summary) {
+      if (returning.last_journey_summary && !isAuthenticated) {
         greeting += ` Welcome back from your recent call.`;
       }
     } else if (lang === 'hi') {
-      greeting = `नमस्ते, ${CONFIG.HOSPITAL_NAME} में आपका स्वागत है। मैं केयरपायलट एआई हूँ, आपका एआई रिसेप्शनिस्ट। आज मैं आपकी कैसे मदद कर सकता हूँ?`;
+      greeting = `नमस्ते, ${CONFIG.HOSPITAL_NAME} में आपका स्वागत है। मैं केयरपायलट एआई हूँ, आपका वर्चुअल हॉस्पिटल रिसेप्शनिस्ट। क्या आप पहले से रजिस्टर्ड मरीज़ हैं और साइन-इन करना चाहते हैं, या नया रजिस्ट्रेशन कराना चाहते हैं?`;
     } else {
-      greeting = `Hello and welcome to ${CONFIG.HOSPITAL_NAME}. I am CarePilot AI, your AI hospital receptionist. How may I assist you today?`;
+      greeting = `Hello and welcome to ${CONFIG.HOSPITAL_NAME}. I am CarePilot AI, your virtual hospital receptionist. Are you a returning patient looking to sign in, or would you like to register as a new patient or ask a question?`;
     }
 
     journey.context.disclosed_ai = true;
@@ -461,11 +475,16 @@ export class CarePilotAgent {
     sessionId: string,
     userText: string,
     langHint = 'en',
-    options?: { callerPhone?: string | null; sttMs?: number; signal?: AbortSignal }
+    options?: {
+      callerPhone?: string | null;
+      sttMs?: number;
+      signal?: AbortSignal;
+      authOptions?: JourneyAuthOptions;
+    }
   ): AsyncGenerator<AgentTurnEvent> {
     const turnStart = Date.now();
     const sttMs = options?.sttMs || 0;
-    const journey = getOrCreateJourney(sessionId, options?.callerPhone, langHint);
+    const journey = getOrCreateJourney(sessionId, options?.callerPhone, langHint, options?.authOptions);
     const cleanedUser = userText.trim();
 
     if (!cleanedUser) {

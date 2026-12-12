@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { MotionConfig } from 'motion/react';
 import {
   AlertOctagon,
+  ArrowLeft,
   Bell,
   Calendar,
   Check,
@@ -9,26 +11,35 @@ import {
   HeartPulse,
   Info,
   LayoutDashboard,
+  LogOut,
+  Mail,
   Moon,
   PanelLeftClose,
   PanelLeftOpen,
-  Phone,
   PhoneCall,
   Search,
   ShieldCheck,
   Sun,
+  Users,
   WifiOff,
   X,
 } from 'lucide-react';
 import type {
+  AuthUser,
   ConsoleTab,
+  ContactInquiryItem,
   DashboardSnapshot,
   DirectoryResponse,
   EscalationItem,
+  PublicPageRoute,
   ScriptedJourneyKey,
   SessionDetail,
   ToastMessage,
 } from './types/carepilot';
+import { LandingLayout } from './components/landing/LandingLayout';
+import { LandingPages } from './components/landing/LandingPages';
+import { PatientPortal } from './components/patient/PatientPortal';
+import { StaffLoginScreen } from './components/hospital/StaffLoginScreen';
 import { OverviewScreen } from './components/console/OverviewScreen';
 import { LiveCallsScreen } from './components/console/LiveCallsScreen';
 import { EscalationsScreen } from './components/console/EscalationsScreen';
@@ -41,12 +52,43 @@ import {
   AiSafetyScreen,
   IntegrationsScreen,
 } from './components/console/GovernanceScreens';
-import {
-  PatientCallView,
-  type ScriptTriggerRequest,
-} from './components/PatientCallView';
-import { DemoToolsDrawer, PRIYA_PHONE } from './components/DemoToolsDrawer';
+import { InquiriesScreen } from './components/console/InquiriesScreen';
+import type { ScriptTriggerRequest } from './components/PatientCallView';
+import { DemoToolsDrawer } from './components/DemoToolsDrawer';
 import { InitialsAvatar, ToastContainer } from './components/ui/Primitives';
+
+type AppRouteState =
+  | { portal: 'landing'; page: PublicPageRoute }
+  | { portal: 'patient' }
+  | { portal: 'hospital' };
+
+function parseLocationRoute(): AppRouteState {
+  const path = window.location.pathname.replace(/\/+$/, '') || '/';
+  const params = new URLSearchParams(window.location.search);
+  if (path === '/patient' || path === '/call' || params.get('view') === 'call') {
+    return { portal: 'patient' };
+  }
+  if (path === '/hospital' || path === '/hospital/login') {
+    return { portal: 'hospital' };
+  }
+  if (path === '/about') return { portal: 'landing', page: 'about' };
+  if (path === '/how-it-works') return { portal: 'landing', page: 'how-it-works' };
+  if (path === '/departments') return { portal: 'landing', page: 'departments' };
+  if (path === '/contact') return { portal: 'landing', page: 'contact' };
+  return { portal: 'landing', page: 'home' };
+}
+
+function routeToPath(route: AppRouteState): string {
+  if (route.portal === 'patient') return '/patient';
+  if (route.portal === 'hospital') return '/hospital';
+  if (route.page === 'home') return '/';
+  return `/${route.page}`;
+}
+
+function getInitialDemoOpen(): boolean {
+  const params = new URLSearchParams(window.location.search);
+  return params.get('demo') === '1';
+}
 
 function playEscalationChime() {
   try {
@@ -73,17 +115,6 @@ function playEscalationChime() {
   }
 }
 
-function getInitialIsPatientView(): boolean {
-  const path = window.location.pathname;
-  const params = new URLSearchParams(window.location.search);
-  return path === '/call' || params.get('view') === 'call';
-}
-
-function getInitialDemoOpen(): boolean {
-  const params = new URLSearchParams(window.location.search);
-  return params.get('demo') === '1';
-}
-
 const NAV_ITEMS: Array<{
   id: ConsoleTab;
   label: string;
@@ -93,12 +124,17 @@ const NAV_ITEMS: Array<{
   { id: 'live-calls', label: 'Live Calls', icon: PhoneCall },
   { id: 'escalations', label: 'Escalations', icon: AlertOctagon },
   { id: 'appointments', label: 'Appointments', icon: Calendar },
+  { id: 'patients', label: 'Patients', icon: Users },
+  { id: 'inquiries', label: 'Inquiries', icon: Mail },
   { id: 'audit-log', label: 'Audit Log', icon: FileClock },
   { id: 'ai-safety', label: 'AI & Safety', icon: ShieldCheck },
 ];
 
 export default function App() {
-  const [isPatientView, setIsPatientView] = useState<boolean>(getInitialIsPatientView);
+  const [route, setRoute] = useState<AppRouteState>(parseLocationRoute);
+  const [authUser, setAuthUser] = useState<AuthUser | null>(null);
+  const [authChecked, setAuthChecked] = useState<boolean>(false);
+
   const [activeTab, setActiveTab] = useState<ConsoleTab>('overview');
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(false);
   const [isDark, setIsDark] = useState<boolean>(false);
@@ -111,9 +147,10 @@ export default function App() {
   const [aboutModalOpen, setAboutModalOpen] = useState<boolean>(false);
   const staffMenuRef = useRef<HTMLDivElement | null>(null);
 
-  // Dashboard real-time state
+  // Staff Dashboard real-time state
   const [snapshot, setSnapshot] = useState<DashboardSnapshot | null>(null);
   const [directory, setDirectory] = useState<DirectoryResponse | null>(null);
+  const [inquiries, setInquiries] = useState<ContactInquiryItem[]>([]);
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
   const [sessionDetail, setSessionDetail] = useState<SessionDetail | null>(null);
   const [loadingDetail, setLoadingDetail] = useState<boolean>(false);
@@ -121,9 +158,11 @@ export default function App() {
   const [chimeEnabled, setChimeEnabled] = useState<boolean>(true);
   const [wsReconnecting, setWsReconnecting] = useState<boolean>(false);
 
+  // Patient Caller Phone: ALWAYS null by default (never assumes Priya Sharma!)
+  const [callerPhone, setCallerPhone] = useState<string | null>(null);
+
   // Hidden Demo Tools state (Ctrl+Shift+D or ?demo=1 only)
   const [demoDrawerOpen, setDemoDrawerOpen] = useState<boolean>(getInitialDemoOpen);
-  const [callerPhone, setCallerPhone] = useState<string>(PRIYA_PHONE);
   const [scriptTrigger, setScriptTrigger] = useState<ScriptTriggerRequest | null>(null);
   const [stopScriptSignal, setStopScriptSignal] = useState<number>(0);
   const [scriptRunning, setScriptRunning] = useState<string | null>(null);
@@ -138,6 +177,8 @@ export default function App() {
   const chimeEnabledRef = useRef<boolean>(chimeEnabled);
   const hasConnectedOnceRef = useRef<boolean>(false);
 
+  const isStaffAuth = authUser?.role === 'NURSE' || authUser?.role === 'ADMIN';
+
   useEffect(() => {
     selectedSessionRef.current = selectedSessionId;
   }, [selectedSessionId]);
@@ -149,6 +190,24 @@ export default function App() {
   useEffect(() => {
     document.documentElement.classList.toggle('dark', isDark);
   }, [isDark]);
+
+  // Hydrate role session on mount
+  useEffect(() => {
+    fetch('/api/auth/me')
+      .then((r) => (r.ok ? r.json() : { authenticated: false }))
+      .then((data) => {
+        if (data?.authenticated && data.user) {
+          const u = data.user as AuthUser;
+          setAuthUser(u);
+          if (u.role === 'NURSE' || u.role === 'ADMIN') {
+            setStaffName(u.display_name);
+            setStaffDraft(u.display_name);
+          }
+        }
+      })
+      .catch(() => {})
+      .finally(() => setAuthChecked(true));
+  }, []);
 
   const pushToast = useCallback(
     (title: string, description?: string, tone: ToastMessage['tone'] = 'info') => {
@@ -165,10 +224,10 @@ export default function App() {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  // Route sync with browser history
-  const navigateToPatientView = useCallback((showPatient: boolean) => {
-    setIsPatientView(showPatient);
-    const targetPath = showPatient ? '/call' : '/';
+  // History-synced navigation
+  const navigateTo = useCallback((next: AppRouteState) => {
+    setRoute(next);
+    const targetPath = routeToPath(next);
     if (window.location.pathname !== targetPath) {
       window.history.pushState({}, '', targetPath);
     }
@@ -176,7 +235,7 @@ export default function App() {
 
   useEffect(() => {
     const onPopState = () => {
-      setIsPatientView(getInitialIsPatientView());
+      setRoute(parseLocationRoute());
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -210,8 +269,9 @@ export default function App() {
     return () => window.removeEventListener('mousedown', onMouseDown);
   }, [staffMenuOpen]);
 
-  // Data fetchers
+  // Staff-only data fetchers (NEVER called unless staff authenticated)
   const fetchDirectory = useCallback(async () => {
+    if (!isStaffAuth) return;
     try {
       const res = await fetch('/api/directory');
       if (res.ok) {
@@ -221,9 +281,10 @@ export default function App() {
     } catch {
       // handled on next refresh
     }
-  }, []);
+  }, [isStaffAuth]);
 
   const fetchSnapshot = useCallback(async () => {
+    if (!isStaffAuth) return;
     try {
       const res = await fetch('/api/dashboard/state');
       if (res.ok) {
@@ -241,38 +302,59 @@ export default function App() {
     } catch {
       // handled by WebSocket reconnect
     }
-  }, []);
+  }, [isStaffAuth]);
 
-  const fetchSessionDetail = useCallback(async (sid: string) => {
-    setLoadingDetail(true);
+  const fetchInquiries = useCallback(async () => {
+    if (!isStaffAuth) return;
     try {
-      const res = await fetch(`/api/sessions/${encodeURIComponent(sid)}`);
+      const res = await fetch('/api/staff/inquiries');
       if (res.ok) {
-        const data = (await res.json()) as SessionDetail;
-        setSessionDetail(data);
+        const data = await res.json();
+        setInquiries((data.inquiries || []) as ContactInquiryItem[]);
       }
     } catch {
-      // ignore transient error
-    } finally {
-      setLoadingDetail(false);
+      // ignore
     }
-  }, []);
+  }, [isStaffAuth]);
+
+  const fetchSessionDetail = useCallback(
+    async (sid: string) => {
+      if (!isStaffAuth) return;
+      setLoadingDetail(true);
+      try {
+        const res = await fetch(`/api/sessions/${encodeURIComponent(sid)}`);
+        if (res.ok) {
+          const data = (await res.json()) as SessionDetail;
+          setSessionDetail(data);
+        }
+      } catch {
+        // ignore transient error
+      } finally {
+        setLoadingDetail(false);
+      }
+    },
+    [isStaffAuth]
+  );
 
   useEffect(() => {
+    if (!isStaffAuth) return;
     void fetchSnapshot();
     void fetchDirectory();
-  }, [fetchDirectory, fetchSnapshot]);
+    void fetchInquiries();
+  }, [fetchDirectory, fetchInquiries, fetchSnapshot, isStaffAuth]);
 
   useEffect(() => {
+    if (!isStaffAuth) return;
     if (selectedSessionId) {
       void fetchSessionDetail(selectedSessionId);
     } else {
       setSessionDetail(null);
     }
-  }, [fetchSessionDetail, selectedSessionId]);
+  }, [fetchSessionDetail, isStaffAuth, selectedSessionId]);
 
-  // Persistent /ws/dashboard WebSocket with auto-reconnect
+  // Persistent /ws/dashboard WebSocket ONLY when staff authenticated
   useEffect(() => {
+    if (!isStaffAuth) return;
     let closed = false;
     let reconnectTimer: number | null = null;
     let refreshTimer: number | null = null;
@@ -283,6 +365,7 @@ export default function App() {
         refreshTimer = null;
         void fetchSnapshot();
         void fetchDirectory();
+        void fetchInquiries();
         if (selectedSessionRef.current) {
           void fetchSessionDetail(selectedSessionRef.current);
         }
@@ -312,9 +395,9 @@ export default function App() {
             if (!selectedSessionRef.current && snap.calls.length > 0) {
               setSelectedSessionId(snap.calls[0].session_id);
             }
-          } else if (msg.type === 'event' && msg.data) {
-            const eventData = msg.data;
-            if (eventData.type === 'escalation' && eventData.payload?.urgency === 'CRITICAL') {
+          } else if (msg.type === 'event') {
+            const eventData = msg.event || msg.data;
+            if (eventData?.type === 'escalation' && eventData.payload?.urgency === 'CRITICAL') {
               const escId = String(eventData.payload?.escalation_id || eventData.id);
               if (!seenCriticalIdsRef.current.has(escId)) {
                 seenCriticalIdsRef.current.add(escId);
@@ -336,6 +419,7 @@ export default function App() {
             setSessionDetail(null);
             void fetchSnapshot();
             void fetchDirectory();
+            void fetchInquiries();
           }
         } catch {
           // ignore malformed messages
@@ -357,9 +441,9 @@ export default function App() {
       if (refreshTimer) window.clearTimeout(refreshTimer);
       wsRef.current?.close();
     };
-  }, [fetchDirectory, fetchSessionDetail, fetchSnapshot, pushToast]);
+  }, [fetchDirectory, fetchInquiries, fetchSessionDetail, fetchSnapshot, isStaffAuth, pushToast]);
 
-  // Actions
+  // Staff Actions
   const handleTakeOver = useCallback(
     async (esc: EscalationItem) => {
       try {
@@ -400,6 +484,21 @@ export default function App() {
     [fetchSnapshot, pushToast, staffName]
   );
 
+  const handleResolveInquiry = useCallback(
+    async (id: string) => {
+      try {
+        const res = await fetch(`/api/staff/inquiries/${encodeURIComponent(id)}/resolve`, { method: 'POST' });
+        if (res.ok) {
+          pushToast('Inquiry marked resolved', undefined, 'success');
+          void fetchInquiries();
+        }
+      } catch {
+        pushToast('Failed to update inquiry', undefined, 'danger');
+      }
+    },
+    [fetchInquiries, pushToast]
+  );
+
   const handleRevealPii = useCallback(
     async (sid: string) => {
       if (revealedPii[sid]) {
@@ -432,14 +531,14 @@ export default function App() {
     [fetchSnapshot, pushToast, revealedPii, staffName]
   );
 
-  const handleInspectCall = useCallback((sid: string) => {
-    setSelectedSessionId(sid);
-    setActiveTab('live-calls');
-    setIsPatientView(false);
-    if (window.location.pathname !== '/') {
-      window.history.pushState({}, '', '/');
-    }
-  }, []);
+  const handleInspectCall = useCallback(
+    (sid: string) => {
+      setSelectedSessionId(sid);
+      setActiveTab('live-calls');
+      navigateTo({ portal: 'hospital' });
+    },
+    [navigateTo]
+  );
 
   const handleToggleFailMode = useCallback(async () => {
     const next = !(snapshot?.fail_mode ?? false);
@@ -473,7 +572,10 @@ export default function App() {
         setRevealedPii({});
         setSelectedSessionId(null);
         setSessionDetail(null);
-        await Promise.all([fetchSnapshot(), fetchDirectory()]);
+        setCallerPhone(null);
+        if (isStaffAuth) {
+          await Promise.all([fetchSnapshot(), fetchDirectory(), fetchInquiries()]);
+        }
         pushToast('Data reset complete', 'Seeded hospital records restored cleanly.', 'success');
       }
     } catch {
@@ -481,20 +583,33 @@ export default function App() {
     } finally {
       setResetting(false);
     }
-  }, [fetchDirectory, fetchSnapshot, pushToast]);
+  }, [fetchDirectory, fetchInquiries, fetchSnapshot, isStaffAuth, pushToast]);
 
   const handleRunJourney = useCallback(
     (key: ScriptedJourneyKey) => {
-      navigateToPatientView(true);
+      navigateTo({ portal: 'patient' });
       setDemoDrawerOpen(false);
       setScriptTrigger({ id: Date.now(), key });
     },
-    [navigateToPatientView]
+    [navigateTo]
   );
 
   const handleStopScript = useCallback(() => {
     setStopScriptSignal((n) => n + 1);
   }, []);
+
+  const handleStaffLogout = async () => {
+    try {
+      await fetch('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // ignore
+    }
+    setAuthUser(null);
+    setSnapshot(null);
+    setDirectory(null);
+    setInquiries([]);
+    navigateTo({ portal: 'landing', page: 'home' });
+  };
 
   const openEscalationsCount = useMemo(
     () => (snapshot?.escalations || []).filter((e) => e.status !== 'RESOLVED').length,
@@ -530,431 +645,503 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-[#F6F8FA] text-slate-900 dark:bg-[#0B0F14] dark:text-slate-100">
-      {/* Keep PatientCallView mounted across route toggles so active WebSocket calls stay alive */}
-      <div className={isPatientView ? 'block' : 'hidden'}>
-        <PatientCallView
-          callerPhone={callerPhone}
-          onCallerPhoneChange={setCallerPhone}
-          onSessionChange={(sid) => setSelectedSessionId(sid)}
-          onBackToConsole={() => navigateToPatientView(false)}
-          isDark={isDark}
-          onToggleDark={() => setIsDark((d) => !d)}
-          scriptTrigger={scriptTrigger}
-          stopScriptSignal={stopScriptSignal}
-          onScriptStatusChange={setScriptRunning}
-        />
-      </div>
-
-      {/* Staff Console SaaS Shell */}
-      {!isPatientView && (
-        <div className="min-h-screen flex">
-          {/* Collapsible Left Sidebar */}
-          <aside
-            className={`shrink-0 bg-white dark:bg-[#131922] border-r border-[#E5E7EB] dark:border-[#232D3B] flex flex-col transition-all duration-200 sticky top-0 h-screen ${
-              sidebarCollapsed ? 'w-[72px]' : 'w-[244px]'
-            }`}
+    <MotionConfig reducedMotion="user">
+      <div className="min-h-screen bg-[#F6F8FA] text-slate-900 dark:bg-[#0B0F14] dark:text-slate-100">
+        {/* 1. PUBLIC ENTERPRISE LANDING WEBSITE (5 Pages) */}
+        {route.portal === 'landing' && (
+          <LandingLayout
+            currentPage={route.page}
+            onNavigatePage={(p) => navigateTo({ portal: 'landing', page: p })}
+            onOpenPatientPortal={() => navigateTo({ portal: 'patient' })}
+            onOpenHospitalPortal={() => navigateTo({ portal: 'hospital' })}
+            authUser={authUser}
+            isDark={isDark}
+            onToggleDark={() => setIsDark((d) => !d)}
           >
-            {/* Brand Logo */}
-            <div className="h-16 px-4 border-b border-[#E5E7EB] dark:border-[#232D3B] flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-9 h-9 rounded-xl bg-[#0F766E] text-white flex items-center justify-center shrink-0 shadow-xs">
-                  <HeartPulse className="w-5 h-5" />
-                </div>
-                {!sidebarCollapsed && (
-                  <div className="min-w-0">
-                    <div className="text-[15px] font-semibold tracking-tight text-slate-900 dark:text-white truncate">
-                      CarePilot AI
-                    </div>
-                    <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                      Voice Reception
-                    </div>
-                  </div>
-                )}
-              </div>
+            <LandingPages
+              page={route.page}
+              isDark={isDark}
+              onNavigatePage={(p) => navigateTo({ portal: 'landing', page: p })}
+              onOpenPatientPortal={() => navigateTo({ portal: 'patient' })}
+              onOpenHospitalPortal={() => navigateTo({ portal: 'hospital' })}
+            />
+          </LandingLayout>
+        )}
 
-              {!sidebarCollapsed && (
-                <button
-                  type="button"
-                  onClick={() => setSidebarCollapsed(true)}
-                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-                  aria-label="Collapse sidebar"
-                  title="Collapse sidebar"
-                >
-                  <PanelLeftClose className="w-4 h-4" />
-                </button>
-              )}
+        {/* 2. PATIENT PORTAL (Lands directly on Receptionist, zero Priya default, Dual Login) */}
+        {route.portal === 'patient' && (
+          <PatientPortal
+            authUser={authUser}
+            onAuthChange={(u) => {
+              setAuthUser(u);
+              if (!u) setCallerPhone(null);
+            }}
+            onBackHome={() => navigateTo({ portal: 'landing', page: 'home' })}
+            callerPhone={callerPhone}
+            onCallerPhoneChange={setCallerPhone}
+            onSessionChange={(sid) => setSelectedSessionId(sid)}
+            isDark={isDark}
+            onToggleDark={() => setIsDark((d) => !d)}
+            scriptTrigger={scriptTrigger}
+            stopScriptSignal={stopScriptSignal}
+            onScriptStatusChange={setScriptRunning}
+          />
+        )}
+
+        {/* 3. HOSPITAL STAFF PORTAL (Role-gated; NO AI Receptionist call UI here) */}
+        {route.portal === 'hospital' && !isStaffAuth && (
+          authChecked ? (
+            <StaffLoginScreen
+              currentAuth={authUser}
+              onStaffAuthenticated={(user) => {
+                setAuthUser(user);
+                setStaffName(user.display_name);
+                setStaffDraft(user.display_name);
+                pushToast('Signed in', `Welcome, ${user.display_name}`, 'success');
+              }}
+              onBackHome={() => navigateTo({ portal: 'landing', page: 'home' })}
+              onGoPatientPortal={() => navigateTo({ portal: 'patient' })}
+              isDark={isDark}
+              onToggleDark={() => setIsDark((d) => !d)}
+            />
+          ) : (
+            <div className="min-h-screen flex items-center justify-center text-sm text-slate-500">
+              Checking hospital credentials…
             </div>
+          )
+        )}
 
-            {sidebarCollapsed && (
-              <div className="px-3 pt-3 flex justify-center">
-                <button
-                  type="button"
-                  onClick={() => setSidebarCollapsed(false)}
-                  className="p-2 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-                  aria-label="Expand sidebar"
-                  title="Expand sidebar"
-                >
-                  <PanelLeftOpen className="w-4 h-4" />
-                </button>
-              </div>
-            )}
-
-            {/* Navigation */}
-            <nav aria-label="Primary navigation" className="flex-1 p-3 space-y-1 overflow-y-auto">
-              {NAV_ITEMS.map((item) => {
-                const Icon = item.icon;
-                const active = activeTab === item.id;
-                const isEscalations = item.id === 'escalations';
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setActiveTab(item.id)}
-                    title={sidebarCollapsed ? item.label : undefined}
-                    className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors duration-150 ${
-                      sidebarCollapsed ? 'justify-center px-2' : 'justify-between'
-                    } ${
-                      active
-                        ? 'bg-[#0F766E] text-white shadow-xs'
-                        : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                  >
-                    <span className="flex items-center gap-3 min-w-0">
-                      <Icon className="w-4 h-4 shrink-0" />
-                      {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
-                    </span>
-                    {!sidebarCollapsed && isEscalations && openEscalationsCount > 0 && (
-                      <span
-                        className={`px-2 py-0.5 rounded-full text-[11px] font-semibold tabular-nums ${
-                          active
-                            ? 'bg-white text-[#DC2626]'
-                            : 'bg-[#DC2626] text-white'
-                        }`}
-                      >
-                        {openEscalationsCount}
-                      </span>
-                    )}
-                    {sidebarCollapsed && isEscalations && openEscalationsCount > 0 && (
-                      <span
-                        aria-label={`${openEscalationsCount} open escalations`}
-                        className="w-2 h-2 rounded-full bg-[#DC2626] absolute right-3"
-                      />
-                    )}
-                  </button>
-                );
-              })}
-            </nav>
-          </aside>
-
-          {/* Main Area: Top Bar + Content + Quiet Footer */}
-          <div className="flex-1 min-w-0 flex flex-col">
-            {/* Top Bar */}
-            <header className="h-16 sticky top-0 z-30 bg-white/95 dark:bg-[#131922]/95 backdrop-blur-xs border-b border-[#E5E7EB] dark:border-[#232D3B] px-5 sm:px-7 flex items-center justify-between gap-4">
-              <div className="flex items-center gap-4 min-w-0 flex-1">
-                <div className="min-w-0 hidden md:block">
-                  <div className="text-[15px] font-semibold text-slate-900 dark:text-white truncate">
-                    Aarogya Multi-Specialty Hospital
+        {route.portal === 'hospital' && isStaffAuth && (
+          <div className="min-h-screen flex">
+            {/* Collapsible Left Sidebar */}
+            <aside
+              className={`shrink-0 bg-white dark:bg-[#131922] border-r border-[#E5E7EB] dark:border-[#232D3B] flex flex-col transition-all duration-200 sticky top-0 h-screen ${
+                sidebarCollapsed ? 'w-[72px]' : 'w-[244px]'
+              }`}
+            >
+              {/* Brand Logo */}
+              <div className="h-16 px-4 border-b border-[#E5E7EB] dark:border-[#232D3B] flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-9 h-9 rounded-xl bg-[#0F766E] text-white flex items-center justify-center shrink-0 shadow-xs">
+                    <HeartPulse className="w-5 h-5" />
                   </div>
-                </div>
-
-                {/* Global Search */}
-                <div className="relative flex-1 max-w-md">
-                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                  <input
-                    type="search"
-                    value={searchQuery}
-                    onChange={(e) => setSearchQuery(e.target.value)}
-                    placeholder="Search calls, appointments, patients, or events…"
-                    aria-label="Global search"
-                    className="w-full pl-9 pr-8 py-2 text-sm rounded-xl bg-[#F6F8FA] dark:bg-[#0F141C] border border-[#E5E7EB] dark:border-[#232D3B] text-slate-900 dark:text-white placeholder:text-slate-400 transition-colors"
-                  />
-                  {searchQuery && (
-                    <button
-                      type="button"
-                      onClick={() => setSearchQuery('')}
-                      aria-label="Clear search"
-                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
-                  )}
-                </div>
-
-                {wsReconnecting && (
-                  <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 whitespace-nowrap">
-                    <WifiOff className="w-3.5 h-3.5" /> Reconnecting…
-                  </span>
-                )}
-              </div>
-
-              {/* Right Utilities */}
-              <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
-                {/* Notification Bell */}
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('escalations')}
-                  className="relative p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-                  aria-label={`Escalations (${openEscalationsCount} open)`}
-                  title="Escalation alerts"
-                >
-                  <Bell className="w-4.5 h-4.5" />
-                  {openEscalationsCount > 0 && (
-                    <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#DC2626] text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
-                      {openEscalationsCount}
-                    </span>
-                  )}
-                </button>
-
-                {/* Light / Dark Theme Toggle */}
-                <button
-                  type="button"
-                  onClick={() => setIsDark((d) => !d)}
-                  className="p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-                  aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
-                  title={isDark ? 'Light mode' : 'Dark mode'}
-                >
-                  {isDark ? <Sun className="w-4.5 h-4.5" /> : <Moon className="w-4.5 h-4.5" />}
-                </button>
-
-                {/* Editable On-Duty Staff Chip */}
-                <div className="relative" ref={staffMenuRef}>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setStaffDraft(staffName);
-                      setStaffMenuOpen((v) => !v);
-                    }}
-                    className="inline-flex items-center gap-2 pl-1.5 pr-2.5 py-1 rounded-full border border-[#E5E7EB] dark:border-[#232D3B] bg-[#F6F8FA] dark:bg-[#0F141C] hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-                    aria-expanded={staffMenuOpen}
-                  >
-                    <InitialsAvatar name={staffName} size="sm" />
-                    <span className="text-xs font-medium text-slate-800 dark:text-slate-200 hidden sm:inline max-w-[140px] truncate">
-                      {staffName}
-                    </span>
-                    <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
-                  </button>
-
-                  {staffMenuOpen && (
-                    <div className="absolute right-0 mt-2 w-64 rounded-[14px] bg-white dark:bg-[#131922] border border-[#E5E7EB] dark:border-[#232D3B] shadow-xl p-4 z-40">
-                      <form onSubmit={saveStaffName} className="space-y-3">
-                        <div>
-                          <label
-                            htmlFor="on-duty-staff-input"
-                            className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
-                          >
-                            On-duty staff name
-                          </label>
-                          <input
-                            id="on-duty-staff-input"
-                            type="text"
-                            value={staffDraft}
-                            onChange={(e) => setStaffDraft(e.target.value)}
-                            className="w-full px-3 py-2 text-sm rounded-lg bg-[#F6F8FA] dark:bg-[#0F141C] border border-[#E5E7EB] dark:border-[#232D3B] text-slate-900 dark:text-white"
-                          />
-                        </div>
-                        <div className="flex items-center justify-end gap-2">
-                          <button
-                            type="button"
-                            onClick={() => setStaffMenuOpen(false)}
-                            className="px-2.5 py-1.5 text-xs font-medium text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
-                          >
-                            Cancel
-                          </button>
-                          <button
-                            type="submit"
-                            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#0F766E] hover:bg-[#115E59] text-white"
-                          >
-                            <Check className="w-3.5 h-3.5" /> Save
-                          </button>
-                        </div>
-                      </form>
-
-                      <div className="mt-3 pt-3 border-t border-[#E5E7EB] dark:border-[#232D3B]">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setStaffMenuOpen(false);
-                            setAboutModalOpen(true);
-                          }}
-                          className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-white transition-colors"
-                        >
-                          <Info className="w-3.5 h-3.5 text-[#0F766E] dark:text-teal-400" />
-                          About CarePilot
-                        </button>
+                  {!sidebarCollapsed && (
+                    <div className="min-w-0">
+                      <div className="text-[15px] font-semibold tracking-tight text-slate-900 dark:text-white truncate">
+                        CarePilot AI
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                        Hospital Console
                       </div>
                     </div>
                   )}
                 </div>
 
-                {/* Patient Call Button */}
+                {!sidebarCollapsed && (
+                  <button
+                    type="button"
+                    onClick={() => setSidebarCollapsed(true)}
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                    aria-label="Collapse sidebar"
+                    title="Collapse sidebar"
+                  >
+                    <PanelLeftClose className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+
+              {sidebarCollapsed && (
+                <div className="px-3 pt-3 flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => setSidebarCollapsed(false)}
+                    className="p-2 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                    aria-label="Expand sidebar"
+                    title="Expand sidebar"
+                  >
+                    <PanelLeftOpen className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+
+              {/* Navigation */}
+              <nav aria-label="Primary navigation" className="flex-1 p-3 space-y-1 overflow-y-auto">
+                {NAV_ITEMS.map((item) => {
+                  const Icon = item.icon;
+                  const active = activeTab === item.id;
+                  const isEscalations = item.id === 'escalations';
+                  const isInquiries = item.id === 'inquiries';
+                  const openInquiriesCount = inquiries.filter((i) => i.status !== 'RESOLVED').length;
+                  return (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => setActiveTab(item.id)}
+                      title={sidebarCollapsed ? item.label : undefined}
+                      className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium transition-colors duration-150 ${
+                        sidebarCollapsed ? 'justify-center px-2' : 'justify-between'
+                      } ${
+                        active
+                          ? 'bg-[#0F766E] text-white shadow-xs'
+                          : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      <span className="flex items-center gap-3 min-w-0">
+                        <Icon className="w-4 h-4 shrink-0" />
+                        {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
+                      </span>
+                      {!sidebarCollapsed && isEscalations && openEscalationsCount > 0 && (
+                        <span
+                          className={`px-2 py-0.5 rounded-full text-[11px] font-semibold tabular-nums ${
+                            active ? 'bg-white text-[#DC2626]' : 'bg-[#DC2626] text-white'
+                          }`}
+                        >
+                          {openEscalationsCount}
+                        </span>
+                      )}
+                      {!sidebarCollapsed && isInquiries && openInquiriesCount > 0 && (
+                        <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold tabular-nums bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300">
+                          {openInquiriesCount}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </nav>
+
+              {/* Back to Public Site */}
+              <div className="p-3 border-t border-[#E5E7EB] dark:border-[#232D3B]">
                 <button
                   type="button"
-                  onClick={() => navigateToPatientView(true)}
-                  className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl text-xs sm:text-sm font-semibold bg-[#0F766E] hover:bg-[#115E59] text-white shadow-xs transition-colors whitespace-nowrap"
+                  onClick={() => navigateTo({ portal: 'landing', page: 'home' })}
+                  className={`w-full flex items-center gap-2.5 px-3 py-2 rounded-xl text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors ${
+                    sidebarCollapsed ? 'justify-center px-2' : ''
+                  }`}
                 >
-                  <Phone className="w-4 h-4" />
-                  <span>Patient Call</span>
+                  <ArrowLeft className="w-4 h-4 shrink-0" />
+                  {!sidebarCollapsed && <span>Public Hospital Site</span>}
                 </button>
               </div>
-            </header>
+            </aside>
 
-            {/* Main Screen Content */}
-            <main className="flex-1 w-full max-w-[1520px] mx-auto px-5 sm:px-7 py-6">
-              {activeTab === 'overview' && (
-                <OverviewScreen
-                  snapshot={snapshot}
-                  appointments={directory?.appointments || []}
-                  staffName={staffName}
-                  chimeEnabled={chimeEnabled}
-                  onToggleChime={() => setChimeEnabled((v) => !v)}
-                  onTakeOver={handleTakeOver}
-                  onResolve={handleResolve}
-                  onInspectCall={handleInspectCall}
-                  onNavigate={(tab) => setActiveTab(tab)}
-                  onOpenPatientCall={() => navigateToPatientView(true)}
-                />
-              )}
+            {/* Main Area */}
+            <div className="flex-1 min-w-0 flex flex-col">
+              <header className="h-16 sticky top-0 z-30 bg-white/95 dark:bg-[#131922]/95 backdrop-blur-xs border-b border-[#E5E7EB] dark:border-[#232D3B] px-5 sm:px-7 flex items-center justify-between gap-4">
+                <div className="flex items-center gap-4 min-w-0 flex-1">
+                  <div className="min-w-0 hidden md:block">
+                    <div className="text-[15px] font-semibold text-slate-900 dark:text-white truncate">
+                      Aarogya Multi-Specialty Hospital
+                    </div>
+                  </div>
 
-              {activeTab === 'live-calls' && (
-                <LiveCallsScreen
-                  calls={filteredCalls}
-                  selectedSessionId={selectedSessionId}
-                  sessionDetail={sessionDetail}
-                  loadingDetail={loadingDetail}
-                  revealedPii={revealedPii}
-                  onSelectSession={(sid) => setSelectedSessionId(sid)}
-                  onRevealPii={handleRevealPii}
-                  onOpenPatientCall={() => navigateToPatientView(true)}
-                />
-              )}
+                  {/* Global Search */}
+                  <div className="relative flex-1 max-w-md">
+                    <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="search"
+                      value={searchQuery}
+                      onChange={(e) => setSearchQuery(e.target.value)}
+                      placeholder="Search calls, appointments, patients, or events…"
+                      aria-label="Global search"
+                      className="w-full pl-9 pr-8 py-2 text-sm rounded-xl bg-[#F6F8FA] dark:bg-[#0F141C] border border-[#E5E7EB] dark:border-[#232D3B] text-slate-900 dark:text-white placeholder:text-slate-400 transition-colors"
+                    />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSearchQuery('')}
+                        aria-label="Clear search"
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
 
-              {activeTab === 'escalations' && (
-                <EscalationsScreen
-                  escalations={filteredEscalations}
-                  chimeEnabled={chimeEnabled}
-                  onToggleChime={() => setChimeEnabled((v) => !v)}
-                  onTakeOver={handleTakeOver}
-                  onResolve={handleResolve}
-                  onInspectCall={handleInspectCall}
-                />
-              )}
-
-              {activeTab === 'appointments' && (
-                <AppointmentsScreen
-                  appointments={directory?.appointments || []}
-                  searchQuery={searchQuery}
-                />
-              )}
-
-              {activeTab === 'patients' && (
-                <PatientsScreen
-                  patients={directory?.patients || []}
-                  searchQuery={searchQuery}
-                  onInspectCall={handleInspectCall}
-                />
-              )}
-
-              {activeTab === 'audit-log' && (
-                <AuditLogScreen
-                  events={snapshot?.audit_events || []}
-                  searchQuery={searchQuery}
-                />
-              )}
-
-              {activeTab === 'ai-safety' && <AiSafetyScreen />}
-
-              {activeTab === 'integrations' && (
-                <IntegrationsScreen snapshot={snapshot} directory={directory} />
-              )}
-            </main>
-          </div>
-        </div>
-      )}
-
-      {/* About CarePilot Modal */}
-      {aboutModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="about-carepilot-title"
-        >
-          <div
-            className="fixed inset-0 bg-slate-900/40 backdrop-blur-[1px]"
-            onClick={() => setAboutModalOpen(false)}
-          />
-          <div className="relative z-10 w-full max-w-md rounded-[14px] bg-white dark:bg-[#131922] border border-[#E5E7EB] dark:border-[#232D3B] shadow-2xl p-6 space-y-4">
-            <div className="flex items-start justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-[#0F766E] text-white flex items-center justify-center shrink-0">
-                  <HeartPulse className="w-5 h-5" />
+                  {wsReconnecting && (
+                    <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800 whitespace-nowrap">
+                      <WifiOff className="w-3.5 h-3.5" /> Reconnecting…
+                    </span>
+                  )}
                 </div>
-                <div>
-                  <h2
-                    id="about-carepilot-title"
-                    className="text-[18px] font-semibold text-slate-900 dark:text-white"
+
+                {/* Right Utilities (NO Patient Call button in Staff Console!) */}
+                <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('escalations')}
+                    className="relative p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                    aria-label={`Escalations (${openEscalationsCount} open)`}
+                    title="Escalation alerts"
                   >
-                    CarePilot AI
-                  </h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">Version 1.0</p>
+                    <Bell className="w-4.5 h-4.5" />
+                    {openEscalationsCount > 0 && (
+                      <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] px-1 rounded-full bg-[#DC2626] text-white text-[10px] font-bold flex items-center justify-center tabular-nums">
+                        {openEscalationsCount}
+                      </span>
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setIsDark((d) => !d)}
+                    className="p-2 rounded-xl text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                    aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
+                    title={isDark ? 'Light mode' : 'Dark mode'}
+                  >
+                    {isDark ? <Sun className="w-4.5 h-4.5" /> : <Moon className="w-4.5 h-4.5" />}
+                  </button>
+
+                  {/* On-Duty Staff Chip */}
+                  <div className="relative" ref={staffMenuRef}>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setStaffDraft(staffName);
+                        setStaffMenuOpen((v) => !v);
+                      }}
+                      className="inline-flex items-center gap-2 pl-1.5 pr-2.5 py-1 rounded-full border border-[#E5E7EB] dark:border-[#232D3B] bg-[#F6F8FA] dark:bg-[#0F141C] hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                      aria-expanded={staffMenuOpen}
+                    >
+                      <InitialsAvatar name={staffName} size="sm" />
+                      <div className="text-left hidden sm:block">
+                        <div className="text-xs font-medium text-slate-800 dark:text-slate-200 max-w-[140px] truncate leading-tight">
+                          {staffName}
+                        </div>
+                        <div className="text-[10px] font-mono text-[#0F766E] dark:text-teal-400 leading-tight">
+                          {authUser?.role} {authUser?.staff_badge ? `· ${authUser.staff_badge}` : ''}
+                        </div>
+                      </div>
+                      <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+                    </button>
+
+                    {staffMenuOpen && (
+                      <div className="absolute right-0 mt-2 w-64 rounded-[14px] bg-white dark:bg-[#131922] border border-[#E5E7EB] dark:border-[#232D3B] shadow-xl p-4 z-40">
+                        <form onSubmit={saveStaffName} className="space-y-3">
+                          <div>
+                            <label
+                              htmlFor="on-duty-staff-input"
+                              className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1"
+                            >
+                              On-duty display name
+                            </label>
+                            <input
+                              id="on-duty-staff-input"
+                              type="text"
+                              value={staffDraft}
+                              onChange={(e) => setStaffDraft(e.target.value)}
+                              className="w-full px-3 py-2 text-sm rounded-lg bg-[#F6F8FA] dark:bg-[#0F141C] border border-[#E5E7EB] dark:border-[#232D3B] text-slate-900 dark:text-white"
+                            />
+                          </div>
+                          <div className="flex items-center justify-end gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setStaffMenuOpen(false)}
+                              className="px-2.5 py-1.5 text-xs font-medium text-slate-500 hover:text-slate-800 dark:hover:text-slate-200"
+                            >
+                              Cancel
+                            </button>
+                            <button
+                              type="submit"
+                              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-semibold bg-[#0F766E] hover:bg-[#115E59] text-white"
+                            >
+                              <Check className="w-3.5 h-3.5" /> Save
+                            </button>
+                          </div>
+                        </form>
+
+                        <div className="mt-3 pt-3 border-t border-[#E5E7EB] dark:border-[#232D3B] space-y-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setStaffMenuOpen(false);
+                              setAboutModalOpen(true);
+                            }}
+                            className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                          >
+                            <Info className="w-3.5 h-3.5 text-[#0F766E] dark:text-teal-400" />
+                            About CarePilot
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setStaffMenuOpen(false);
+                              void handleStaffLogout();
+                            }}
+                            className="w-full flex items-center gap-2 px-2.5 py-2 rounded-lg text-xs font-medium text-[#DC2626] hover:bg-red-50 dark:hover:bg-red-950/30 transition-colors"
+                          >
+                            <LogOut className="w-3.5 h-3.5" />
+                            Sign Out
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setAboutModalOpen(false)}
-                aria-label="Close About CarePilot"
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+              </header>
 
-            <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
-              Voice-first hospital receptionist for Aarogya Multi-Specialty Hospital. Handles patient registration, appointment booking, rescheduling, visit preparation questions and instant staff handoff in English, Hindi and Hinglish.
-            </p>
+              {/* Main Screen Content */}
+              <main className="flex-1 w-full max-w-[1520px] mx-auto px-5 sm:px-7 py-6">
+                {activeTab === 'overview' && (
+                  <OverviewScreen
+                    snapshot={snapshot}
+                    appointments={directory?.appointments || []}
+                    staffName={staffName}
+                    chimeEnabled={chimeEnabled}
+                    onToggleChime={() => setChimeEnabled((v) => !v)}
+                    onTakeOver={handleTakeOver}
+                    onResolve={handleResolve}
+                    onInspectCall={handleInspectCall}
+                    onNavigate={(tab) => setActiveTab(tab)}
+                  />
+                )}
 
-            <div className="rounded-xl bg-[#F6F8FA] dark:bg-[#0F141C] border border-[#E5E7EB] dark:border-[#232D3B] p-3.5 space-y-2 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-              <p className="font-medium text-slate-800 dark:text-slate-100">
-                Patients are always told they are speaking with an AI assistant.
-              </p>
-              <p>
-                Demo environment: all hospital data is synthetic and the system is not clinically validated.
-              </p>
-            </div>
+                {activeTab === 'live-calls' && (
+                  <LiveCallsScreen
+                    calls={filteredCalls}
+                    selectedSessionId={selectedSessionId}
+                    sessionDetail={sessionDetail}
+                    loadingDetail={loadingDetail}
+                    revealedPii={revealedPii}
+                    onSelectSession={(sid) => setSelectedSessionId(sid)}
+                    onRevealPii={handleRevealPii}
+                  />
+                )}
 
-            <div className="flex justify-end pt-1">
-              <button
-                type="button"
-                onClick={() => setAboutModalOpen(false)}
-                className="px-4 py-2 rounded-xl text-xs font-semibold bg-[#0F766E] hover:bg-[#115E59] text-white transition-colors"
-              >
-                Close
-              </button>
+                {activeTab === 'escalations' && (
+                  <EscalationsScreen
+                    escalations={filteredEscalations}
+                    chimeEnabled={chimeEnabled}
+                    onToggleChime={() => setChimeEnabled((v) => !v)}
+                    onTakeOver={handleTakeOver}
+                    onResolve={handleResolve}
+                    onInspectCall={handleInspectCall}
+                  />
+                )}
+
+                {activeTab === 'appointments' && (
+                  <AppointmentsScreen
+                    appointments={directory?.appointments || []}
+                    searchQuery={searchQuery}
+                  />
+                )}
+
+                {activeTab === 'patients' && (
+                  <PatientsScreen
+                    patients={directory?.patients || []}
+                    searchQuery={searchQuery}
+                    onInspectCall={handleInspectCall}
+                  />
+                )}
+
+                {activeTab === 'inquiries' && (
+                  <InquiriesScreen inquiries={inquiries} onResolve={handleResolveInquiry} />
+                )}
+
+                {activeTab === 'audit-log' && (
+                  <AuditLogScreen
+                    events={snapshot?.audit_events || []}
+                    searchQuery={searchQuery}
+                  />
+                )}
+
+                {activeTab === 'ai-safety' && <AiSafetyScreen />}
+
+                {activeTab === 'integrations' && (
+                  <IntegrationsScreen snapshot={snapshot} directory={directory} />
+                )}
+              </main>
             </div>
           </div>
-        </div>
-      )}
+        )}
 
-      {/* Hidden Demo Tools Drawer (Ctrl+Shift+D or ?demo=1 only) */}
-      <DemoToolsDrawer
-        isOpen={demoDrawerOpen}
-        onClose={() => setDemoDrawerOpen(false)}
-        isPatientView={isPatientView}
-        onToggleView={() => navigateToPatientView(!isPatientView)}
-        callerPhone={callerPhone}
-        onChangeCallerPhone={setCallerPhone}
-        failMode={Boolean(snapshot?.fail_mode)}
-        onToggleFailMode={handleToggleFailMode}
-        onResetDemo={handleResetDemo}
-        resetting={resetting}
-        scriptRunning={scriptRunning}
-        onRunJourney={handleRunJourney}
-        onStopScript={handleStopScript}
-      />
+        {/* About CarePilot Modal */}
+        {aboutModalOpen && (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="about-carepilot-title"
+          >
+            <div
+              className="fixed inset-0 bg-slate-900/40 backdrop-blur-[1px]"
+              onClick={() => setAboutModalOpen(false)}
+            />
+            <div className="relative z-10 w-full max-w-md rounded-[14px] bg-white dark:bg-[#131922] border border-[#E5E7EB] dark:border-[#232D3B] shadow-2xl p-6 space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="w-10 h-10 rounded-xl bg-[#0F766E] text-white flex items-center justify-center shrink-0">
+                    <HeartPulse className="w-5 h-5" />
+                  </div>
+                  <div>
+                    <h2
+                      id="about-carepilot-title"
+                      className="text-[18px] font-semibold text-slate-900 dark:text-white"
+                    >
+                      CarePilot AI
+                    </h2>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">Version 2.0 · Role-Governed</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAboutModalOpen(false)}
+                  aria-label="Close About CarePilot"
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
 
-      {/* Toast Notifications */}
-      <ToastContainer toasts={toasts} onDismiss={dismissToast} />
-    </div>
+              <p className="text-sm text-slate-700 dark:text-slate-200 leading-relaxed">
+                Voice-first hospital receptionist for Aarogya Multi-Specialty Hospital with isolated patient and nurse/staff portals, receptionist-assisted onboarding, and instant staff handoff.
+              </p>
+
+              <div className="rounded-xl bg-[#F6F8FA] dark:bg-[#0F141C] border border-[#E5E7EB] dark:border-[#232D3B] p-3.5 space-y-2 text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                <p className="font-medium text-slate-800 dark:text-slate-100">
+                  Patients are always told they are speaking with an AI assistant.
+                </p>
+                <p>
+                  Demo environment: all hospital data is synthetic and the system is not clinically validated.
+                </p>
+              </div>
+
+              <div className="flex justify-end pt-1">
+                <button
+                  type="button"
+                  onClick={() => setAboutModalOpen(false)}
+                  className="px-4 py-2 rounded-xl text-xs font-semibold bg-[#0F766E] hover:bg-[#115E59] text-white transition-colors"
+                >
+                  Close
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Hidden Demo Tools Drawer (Ctrl+Shift+D or ?demo=1 only) */}
+        <DemoToolsDrawer
+          isOpen={demoDrawerOpen}
+          onClose={() => setDemoDrawerOpen(false)}
+          currentPortal={route.portal}
+          onNavigatePortal={(p) => {
+            if (p === 'landing') navigateTo({ portal: 'landing', page: 'home' });
+            else navigateTo({ portal: p });
+            setDemoDrawerOpen(false);
+          }}
+          callerPhone={callerPhone}
+          onChangeCallerPhone={setCallerPhone}
+          failMode={Boolean(snapshot?.fail_mode)}
+          onToggleFailMode={handleToggleFailMode}
+          onResetDemo={handleResetDemo}
+          resetting={resetting}
+          scriptRunning={scriptRunning}
+          onRunJourney={handleRunJourney}
+          onStopScript={handleStopScript}
+        />
+
+        {/* Toast Notifications */}
+        <ToastContainer toasts={toasts} onDismiss={dismissToast} />
+      </div>
+    </MotionConfig>
   );
 }

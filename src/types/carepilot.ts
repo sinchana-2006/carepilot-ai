@@ -194,6 +194,125 @@ export interface DirectoryResponse {
   notifications_count: number;
 }
 
+export type UserRole = 'PATIENT' | 'NURSE' | 'ADMIN';
+
+export interface AuthUser {
+  session_id: string;
+  user_id: string;
+  role: UserRole;
+  patient_id: string | null;
+  display_name: string;
+  auth_method: 'receptionist_assisted' | 'manual_patient' | 'staff_credentials';
+  staff_badge?: string | null;
+  department_name?: string | null;
+  phone?: string | null;
+  email?: string | null;
+}
+
+export interface PublicDepartment {
+  id: string;
+  name: string;
+  floor: string;
+  wing: string;
+  description: string;
+}
+
+export interface PublicDoctor {
+  id: string;
+  name: string;
+  qualification: string;
+  languages: string;
+  consultation_fee: number;
+  department_id: string;
+  department_name: string;
+  floor: string;
+  wing: string;
+}
+
+export interface PublicDirectoryResponse {
+  hospital_name: string;
+  emergency_number: string;
+  departments: PublicDepartment[];
+  doctors: PublicDoctor[];
+}
+
+export interface PatientOverviewResponse {
+  patient: {
+    id: string;
+    name: string;
+    age: number;
+    phone_masked: string;
+    language: string;
+    created_at: string;
+  };
+  appointments: Array<{
+    id: string;
+    booking_reference: string;
+    status: string;
+    notes: string;
+    doctor_name: string;
+    qualification: string;
+    department_name: string;
+    floor: string;
+    wing: string;
+    slot_date: string;
+    start_time: string;
+    end_time: string;
+  }>;
+  reports: Array<{
+    id: string;
+    report_name: string;
+    status: string;
+    ready_at: string;
+    collection_desk: string;
+  }>;
+  billing: Array<{
+    id: string;
+    invoice_no: string;
+    description: string;
+    amount_inr: number;
+    status: string;
+    updated_at: string;
+  }>;
+  queue: Array<{
+    id: string;
+    token_number: string;
+    patients_ahead: number;
+    estimated_wait_mins: number;
+    status: string;
+    department_name: string;
+  }>;
+  notifications: Array<{
+    id: string;
+    channel: string;
+    template: string;
+    body: string;
+    created_at: string;
+  }>;
+  past_calls: Array<{
+    session_id: string;
+    current_state: string;
+    status: string;
+    intent: string | null;
+    language: string;
+    started_at: string;
+    updated_at: string;
+  }>;
+}
+
+export interface ContactInquiryItem {
+  id: string;
+  name: string;
+  phone: string | null;
+  email: string | null;
+  topic: string;
+  message: string;
+  status: string;
+  created_at: string;
+}
+
+export type PublicPageRoute = 'home' | 'about' | 'how-it-works' | 'departments' | 'contact';
+
 export type ConsoleTab =
   | 'overview'
   | 'live-calls'
@@ -202,7 +321,8 @@ export type ConsoleTab =
   | 'patients'
   | 'audit-log'
   | 'ai-safety'
-  | 'integrations';
+  | 'integrations'
+  | 'inquiries';
 
 export type ScriptedJourneyKey = 'A' | 'B' | 'C' | 'C_HI' | 'PRIVACY';
 

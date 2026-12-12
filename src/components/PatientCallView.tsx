@@ -23,6 +23,7 @@ import {
   WifiOff,
 } from 'lucide-react';
 import type {
+  AuthUser,
   ChatCaption,
   ExtractedSlots,
   PhoneNotification,
@@ -66,8 +67,8 @@ export interface ScriptTriggerRequest {
 }
 
 interface PatientCallViewProps {
-  callerPhone: string;
-  onCallerPhoneChange: (phone: string) => void;
+  callerPhone: string | null;
+  onCallerPhoneChange: (phone: string | null) => void;
   onSessionChange?: (sessionId: string) => void;
   onBackToConsole: () => void;
   isDark: boolean;
@@ -75,15 +76,19 @@ interface PatientCallViewProps {
   scriptTrigger: ScriptTriggerRequest | null;
   stopScriptSignal: number;
   onScriptStatusChange?: (label: string | null) => void;
+  authUser?: AuthUser | null;
+  onPatientAuthenticated?: (user: AuthUser) => void;
+  embedded?: boolean;
 }
 
 function makeSessionId(): string {
   return `call_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
 }
 
-function maskPhoneDisplay(phone: string): string {
+function maskPhoneDisplay(phone?: string | null): string {
+  if (!phone) return 'New / Guest Caller';
   const digits = phone.replace(/[^\d+]/g, '');
-  if (digits.length < 4) return '••••';
+  if (digits.length < 4) return 'New / Guest Caller';
   const last4 = digits.slice(-4);
   const prefix = digits.startsWith('+91') ? '+91' : digits.startsWith('+') ? digits.slice(0, 3) : '';
   return `${prefix}••••${last4}`;
@@ -99,6 +104,9 @@ export const PatientCallView: React.FC<PatientCallViewProps> = ({
   scriptTrigger,
   stopScriptSignal,
   onScriptStatusChange,
+  authUser,
+  onPatientAuthenticated,
+  embedded = false,
 }) => {
   const [, setSessionId] = useState<string>(() => makeSessionId());
   const [langMode, setLangMode] = useState<'auto' | 'en-IN' | 'hi-IN'>('auto');
@@ -135,9 +143,15 @@ export const PatientCallView: React.FC<PatientCallViewProps> = ({
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
   const callActiveRef = useRef<boolean>(false);
   const micActiveRef = useRef<boolean>(false);
-  const callerPhoneRef = useRef<string>(callerPhone);
+  const callerPhoneRef = useRef<string | null>(callerPhone);
   const langModeRef = useRef<string>(langMode);
   const lastHandledTriggerIdRef = useRef<number>(0);
+  const exchangedSessionRef = useRef<string | null>(null);
+  const onPatientAuthenticatedRef = useRef(onPatientAuthenticated);
+
+  useEffect(() => {
+    onPatientAuthenticatedRef.current = onPatientAuthenticated;
+  }, [onPatientAuthenticated]);
 
   useEffect(() => {
     callActiveRef.current = callActive;
@@ -266,7 +280,7 @@ export const PatientCallView: React.FC<PatientCallViewProps> = ({
   }, [stopAllSpeech]);
 
   const connectCallSocket = useCallback(
-    (sid: string, phone: string, startImmediately: boolean) => {
+    (sid: string, phone: string | null, startImmediately: boolean) => {
       if (wsRef.current) {
         wsRef.current.onclose = null;
         wsRef.current.close();
@@ -287,7 +301,7 @@ export const PatientCallView: React.FC<PatientCallViewProps> = ({
           ws.send(
             JSON.stringify({
               type: 'start_session',
-              caller_phone: phone,
+              caller_phone: phone || null,
               lang: langModeRef.current === 'hi-IN' ? 'hi' : 'en',
             })
           );
@@ -368,6 +382,25 @@ export const PatientCallView: React.FC<PatientCallViewProps> = ({
             setCurrentState(msg.state);
           } else if (msg.type === 'slots_updated' && msg.slots) {
             setSlots(msg.slots);
+          } else if (msg.type === 'patient_verified' && msg.patient_id) {
+            if (exchangedSessionRef.current !== sid) {
+              exchangedSessionRef.current = sid;
+              fetch('/api/auth/patient/exchange-call', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ session_id: sid }),
+              })
+                .then((r) => (r.ok ? r.json() : null))
+                .then((data) => {
+                  if (data?.ok && data.user) {
+                    if (ws.readyState === WebSocket.OPEN) {
+                      ws.send(JSON.stringify({ type: 'refresh_auth' }));
+                    }
+                    onPatientAuthenticatedRef.current?.(data.user as AuthUser);
+                  }
+                })
+                .catch(() => {});
+            }
           } else if (msg.type === 'error') {
             setIsGenerating(false);
             setErrorBanner(msg.error || 'We could not process that turn. Please try again.');
@@ -414,15 +447,16 @@ export const PatientCallView: React.FC<PatientCallViewProps> = ({
   }, []);
 
   const startCall = useCallback(
-    (overridePhone?: string, overrideLang?: 'auto' | 'en-IN' | 'hi-IN'): string => {
+    (overridePhone?: string | null, overrideLang?: 'auto' | 'en-IN' | 'hi-IN'): string => {
       scriptAbortRef.current = true;
       onScriptStatusChange?.(null);
       stopAllSpeech();
-      const phoneToUse = overridePhone ?? callerPhoneRef.current;
+      const phoneToUse = overridePhone !== undefined ? overridePhone : callerPhoneRef.current;
       if (overridePhone !== undefined) onCallerPhoneChange(overridePhone);
       if (overrideLang !== undefined) setLangMode(overrideLang);
 
       const newSid = makeSessionId();
+      exchangedSessionRef.current = null;
       setSessionId(newSid);
       setCaptions([]);
       setNotifications([]);
@@ -724,37 +758,43 @@ export const PatientCallView: React.FC<PatientCallViewProps> = ({
       : PATIENT_FRIENDLY_STATE[currentState] || 'Connected to reception';
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F6F8FA] dark:bg-[#0B0F14]">
-      {/* Minimal Patient Header */}
-      <header className="h-14 px-4 sm:px-6 border-b border-[#E5E7EB] dark:border-[#232D3B] bg-white dark:bg-[#131922] flex items-center justify-between gap-4">
-        <button
-          type="button"
-          onClick={onBackToConsole}
-          className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-[#0F766E] dark:hover:text-teal-400 transition-colors"
-        >
-          <ArrowLeft className="w-4 h-4" />
-          Staff Console
-        </button>
-
-        <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
-          <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800/80 border border-[#E5E7EB] dark:border-[#232D3B] font-medium text-slate-700 dark:text-slate-200">
-            <Phone className="w-3 h-3 text-[#0F766E] dark:text-teal-400" />
-            Calling as <span className="font-mono">{maskPhoneDisplay(callerPhone)}</span>
-          </span>
-
+    <div className={embedded ? 'flex flex-col' : 'min-h-screen flex flex-col bg-[#F6F8FA] dark:bg-[#0B0F14]'}>
+      {/* Minimal Patient Header (when standalone) */}
+      {!embedded && (
+        <header className="h-14 px-4 sm:px-6 border-b border-[#E5E7EB] dark:border-[#232D3B] bg-white dark:bg-[#131922] flex items-center justify-between gap-4">
           <button
             type="button"
-            onClick={onToggleDark}
-            className="p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-            aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
+            onClick={onBackToConsole}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-[#0F766E] dark:hover:text-teal-400 transition-colors"
           >
-            {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            <ArrowLeft className="w-4 h-4" />
+            Hospital Home
           </button>
-        </div>
-      </header>
+
+          <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+            <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-slate-100 dark:bg-slate-800/80 border border-[#E5E7EB] dark:border-[#232D3B] font-medium text-slate-700 dark:text-slate-200">
+              <Phone className="w-3 h-3 text-[#0F766E] dark:text-teal-400" />
+              {authUser?.role === 'PATIENT' ? (
+                <span>Signed in: {authUser.display_name}</span>
+              ) : (
+                <span className="font-mono">{maskPhoneDisplay(callerPhone)}</span>
+              )}
+            </span>
+
+            <button
+              type="button"
+              onClick={onToggleDark}
+              className="p-2 rounded-lg text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
+              aria-label={isDark ? 'Switch to light theme' : 'Switch to dark theme'}
+            >
+              {isDark ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+          </div>
+        </header>
+      )}
 
       {/* Main Centered Patient Experience */}
-      <main className="flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 py-6 sm:py-8">
+      <main className={embedded ? 'w-full max-w-6xl mx-auto px-4 sm:px-6 py-6' : 'flex-1 w-full max-w-5xl mx-auto px-4 sm:px-6 py-6 sm:py-8'}>
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           {/* Primary Centered Mobile-Friendly Call Card */}
           <section className="lg:col-span-7 bg-white dark:bg-[#131922] border border-[#E5E7EB] dark:border-[#232D3B] rounded-[14px] shadow-[0_2px_10px_rgba(15,23,42,0.05)] overflow-hidden flex flex-col">
@@ -1041,7 +1081,12 @@ export const PatientCallView: React.FC<PatientCallViewProps> = ({
                   Messages from the hospital
                 </h2>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                  SMS & WhatsApp confirmations for <span className="font-mono">{maskPhoneDisplay(callerPhone)}</span>
+                  SMS &amp; WhatsApp confirmations for{' '}
+                  <span className="font-mono">
+                    {authUser?.role === 'PATIENT'
+                      ? authUser.display_name
+                      : maskPhoneDisplay(slots.phone || callerPhone)}
+                  </span>
                 </p>
               </div>
               {notifications.length > 0 && (

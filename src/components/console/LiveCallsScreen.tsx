@@ -35,7 +35,6 @@ interface LiveCallsScreenProps {
   revealedPii: Record<string, { phone: string; dob: string }>;
   onSelectSession: (sid: string) => void;
   onRevealPii: (sid: string) => void;
-  onOpenPatientCall: () => void;
 }
 
 const ORDERED_MILESTONES = [
@@ -63,7 +62,6 @@ export const LiveCallsScreen: React.FC<LiveCallsScreenProps> = ({
   revealedPii,
   onSelectSession,
   onRevealPii,
-  onOpenPatientCall,
 }) => {
   const visitedStates = new Set((sessionDetail?.state_history || []).map((s) => s.to));
   if (sessionDetail?.current_state) visitedStates.add(sessionDetail.current_state);
@@ -109,16 +107,7 @@ export const LiveCallsScreen: React.FC<LiveCallsScreenProps> = ({
             <EmptyState
               icon={<PhoneCall className="w-5 h-5" />}
               title="No calls recorded yet"
-              message="Start a patient call to watch transcripts, slots, and hospital bookings update live."
-              action={
-                <button
-                  type="button"
-                  onClick={onOpenPatientCall}
-                  className="px-3.5 py-2 text-xs font-semibold rounded-lg bg-[#0F766E] hover:bg-[#0D655E] text-white transition-colors"
-                >
-                  Open Patient Call
-                </button>
-              }
+              message="Patient calls started from the Patient Portal will appear here with live transcripts, slots, and hospital bookings."
             />
           ) : (
             <div className="divide-y divide-[#E5E7EB] dark:divide-[#232D3B] max-h-[760px] overflow-y-auto">

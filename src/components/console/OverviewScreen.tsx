@@ -40,7 +40,6 @@ interface OverviewScreenProps {
   onResolve: (escId: string) => void;
   onInspectCall: (sessionId: string) => void;
   onNavigate: (tab: 'live-calls' | 'escalations' | 'appointments') => void;
-  onOpenPatientCall: () => void;
 }
 
 function getGreeting(): string {
@@ -60,7 +59,6 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
   onResolve,
   onInspectCall,
   onNavigate,
-  onOpenPatientCall,
 }) => {
   const calls = snapshot?.calls || [];
   const openEscalations = (snapshot?.escalations || []).filter((e) => e.status !== 'RESOLVED');
@@ -319,16 +317,7 @@ export const OverviewScreen: React.FC<OverviewScreenProps> = ({
             <EmptyState
               icon={<PhoneCall className="w-5 h-5" />}
               title="No active calls right now"
-              message="Incoming calls handled by CarePilot AI will appear here with live state and transcripts."
-              action={
-                <button
-                  type="button"
-                  onClick={onOpenPatientCall}
-                  className="px-4 py-2 text-xs font-semibold rounded-lg bg-[#0F766E] hover:bg-[#0D655E] text-white transition-colors"
-                >
-                  Open Patient Call
-                </button>
-              }
+              message="Incoming calls initiated from the Patient Portal will appear here with live state and transcripts."
             />
           ) : (
             <div className="divide-y divide-[#E5E7EB] dark:divide-[#232D3B]">

@@ -218,9 +218,63 @@ export function initSchema(db: DatabaseSync): void {
       FOREIGN KEY (patient_id) REFERENCES patients(id)
     );
 
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY,
+      role TEXT NOT NULL CHECK(role IN ('PATIENT', 'NURSE', 'ADMIN')),
+      email TEXT UNIQUE,
+      phone TEXT UNIQUE,
+      password_hash TEXT,
+      display_name TEXT NOT NULL,
+      patient_id TEXT,
+      staff_badge TEXT,
+      department_name TEXT,
+      is_active INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      last_login_at TEXT,
+      FOREIGN KEY (patient_id) REFERENCES patients(id)
+    );
+
+    CREATE TABLE IF NOT EXISTS auth_sessions (
+      id TEXT PRIMARY KEY,
+      token TEXT NOT NULL UNIQUE,
+      user_id TEXT NOT NULL,
+      role TEXT NOT NULL CHECK(role IN ('PATIENT', 'NURSE', 'ADMIN')),
+      patient_id TEXT,
+      display_name TEXT NOT NULL,
+      auth_method TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      FOREIGN KEY (user_id) REFERENCES users(id)
+    );
+
+    CREATE TABLE IF NOT EXISTS contact_inquiries (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      phone TEXT,
+      email TEXT,
+      topic TEXT NOT NULL,
+      message TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'NEW',
+      created_at TEXT NOT NULL
+    );
+
     CREATE INDEX IF NOT EXISTS idx_audit_session ON audit_events(session_id);
     CREATE INDEX IF NOT EXISTS idx_audit_ts ON audit_events(ts);
     CREATE INDEX IF NOT EXISTS idx_messages_session ON messages(session_id);
     CREATE INDEX IF NOT EXISTS idx_slots_doctor_date ON slots(doctor_id, slot_date);
+    CREATE INDEX IF NOT EXISTS idx_users_role ON users(role);
+    CREATE INDEX IF NOT EXISTS idx_auth_sessions_token ON auth_sessions(token);
   `);
+
+  ensureColumn(db, 'journeys', 'auth_user_id', 'TEXT');
+  ensureColumn(db, 'journeys', 'actor_role', "TEXT NOT NULL DEFAULT 'PATIENT'");
+  ensureColumn(db, 'conversations', 'auth_user_id', 'TEXT');
+  ensureColumn(db, 'conversations', 'actor_role', "TEXT NOT NULL DEFAULT 'PATIENT'");
+}
+
+function ensureColumn(db: DatabaseSync, table: string, column: string, definition: string): void {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+  if (!cols.some((c) => c.name === column)) {
+    db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  }
 }
